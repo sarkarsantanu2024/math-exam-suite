@@ -1,0 +1,31 @@
+{
+  "name": "@suite/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./permissions": "./src/permissions.ts",
+    "./grades": "./src/grades.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "generate": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "better-auth": "^1.7.32",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7",
+    "@nexvora/print": "workspace:*"
+  },
+  "devDependencies": {
+    "dotenv": "^17",
+    "@types/pg": "^8",
+    "@types/react": "^19",
+    "@types/node": "^22",
+    "prisma": "7.10.1",
+    "typescript": "^5.9.0"
+  }
+}

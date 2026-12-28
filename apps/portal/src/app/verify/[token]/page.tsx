@@ -1,0 +1,4 @@
+import { AppError, ordinal, verifyCertificate } from '@suite/core'; import { clientIp } from '@/lib/session'; import { Logo } from '@/ui/logo';
+export const metadata = { title: 'Certificate check' };
+export default async function Page({ params }: { params: Promise<{ token: string }> }) { let c: Awaited<ReturnType<typeof verifyCertificate>> = null, wait = ''; try { c = await verifyCertificate(await clientIp(), (await params).token.slice(0, 40)); } catch (e) { if (!(e instanceof AppError)) throw e; wait = e.message; }
+  return <main className="public"><Logo size={44} />{wait ? <p>{wait}</p> : c ? <><p className="x-note g">This certificate is genuine.</p><h1 className="x-h1">{c.student}</h1><p>Level {c.level}{c.position ? `, ${ordinal(c.position)} position` : ''}</p><p className="x-soft">{c.organisation}, {c.championship}</p></> : <><h1 className="x-h1">Certificate not found</h1><p>This code does not match any valid certificate.</p></>}</main>; }

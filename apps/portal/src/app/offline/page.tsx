@@ -1,0 +1,1 @@
+export default function Page() { return <div className="public"><h1 className="x-h1">You are offline</h1><p>This page needs a connection. Marks and scans waiting on this device are safe and will be sent when you are back online.</p><a className="x-btn p" href="/">Try again</a></div>; }

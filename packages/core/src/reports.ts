@@ -1,0 +1,48 @@
+import type { Column, Table } from '@nexvora/print';
+import { AppError, db, need, Prisma, type Ctx } from './db';
+import { ordinal } from './grades';
+import { COLS, FROM, where, type Filters, type StudentRow } from './students';
+
+export const REPORTS = {
+  positions: { label: 'Position and marks', about: 'Shift-wise list, level by level' }, matrix: { label: 'Centre position chart', about: 'Each centre by level, with 1st, 2nd, 3rd totals' },
+  zones: { label: 'Zone summary', about: 'Students, average and positions by zone' }, toppers: { label: 'Level toppers', about: 'Best three places in every level' },
+  register: { label: 'Student register', about: 'Everyone registered, with contacts' }, attendance: { label: 'Attendance sheet', about: 'For signing in the exam hall' },
+  pending: { label: 'Marks pending', about: 'Students without marks' }, adjusted: { label: 'Adjusted marks', about: 'Original marks, final marks and reason' },
+} as const;
+export type ReportKind = keyof typeof REPORTS;
+const C = (key: string, label: string, num = false): Column => ({ key, label, num });
+const SOURCE: Record<string, string> = { manual: 'Typed', import: 'File', external: 'Scanned' };
+
+export async function report(ctx: Ctx, kind: ReportKind, f: Filters): Promise<Table> { need(ctx, 'reports.view'); if (!Object.hasOwn(REPORTS, kind)) throw new AppError('No such report.', 404);
+  return db(ctx, async (tx) => {
+    const h = await tx.championships.findUnique({ where: { id: f.championship } }); if (!h) throw new AppError('Championship was not found.', 404);
+    const zone = f.zone ? await tx.zones.findUnique({ where: { id: f.zone } }) : null, shift = f.shift ? await tx.shifts.findUnique({ where: { id: f.shift } }) : null, level = f.level ? await tx.levels.findUnique({ where: { id: f.level } }) : null, centre = f.centre ? await tx.centres.findUnique({ where: { id: f.centre } }) : null;
+    const subtitle = [`${h.name} ${h.year}`, zone?.name, shift?.name, level?.code, centre && `${centre.code} ${centre.name}`, f.q && `matching "${f.q}"`, new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })].filter(Boolean).join('  ·  ');
+    const base = { title: REPORTS[kind].label, subtitle }, list = (extra: Prisma.Sql, order: Prisma.Sql) => tx.$queryRaw<StudentRow[]>`select ${COLS} from ${FROM} where ${where(f)} ${extra} order by ${order}`;
+    const byPlace = Prisma.sql`l.sort_order, s.position nulls last, s.marks desc, g.roll_no`, pos = (r: StudentRow) => (r.position ? ordinal(r.position) : '');
+    switch (kind) {
+      case 'positions': return { ...base, columns: [C('level', 'Level'), C('position', 'Position'), C('marks', 'Marks', true), C('roll_no', 'Roll no'), C('name', 'Name'), C('centre_code', 'Centre'), C('centre', 'Centre name'), C('zone', 'Zone'), C('shift', 'Shift')], rows: (await list(Prisma.sql`and s.id is not null`, byPlace)).map((r) => ({ ...r, position: pos(r) })) as any };
+      case 'toppers': return { ...base, columns: [C('level', 'Level'), C('position', 'Position'), C('name', 'Name'), C('roll_no', 'Roll no'), C('marks', 'Marks', true), C('centre', 'Centre'), C('zone', 'Zone')], rows: (await list(Prisma.sql`and s.position <= 3`, byPlace)).map((r) => ({ ...r, position: pos(r) })) as any };
+      case 'register': return { ...base, columns: [C('roll_no', 'Roll no'), C('name', 'Name'), C('dob', 'Date of birth'), C('level', 'Level'), C('shift', 'Shift'), C('centre_code', 'Centre'), C('centre', 'Centre name'), C('zone', 'Zone'), C('guardian_name', 'Guardian'), C('guardian_phone', 'Phone'), C('status', 'Status')], rows: (await list(Prisma.empty, Prisma.sql`g.roll_no`)) as any };
+      case 'attendance': return { ...base, columns: [C('roll_no', 'Roll no'), C('name', 'Name'), C('level', 'Level'), C('shift', 'Shift'), C('centre_code', 'Centre'), C('sign', 'Signature                                        ')], rows: (await list(Prisma.sql`and g.status = 'approved'`, Prisma.sql`h.sort_order, l.sort_order, g.roll_no`)).map((r) => ({ ...r, sign: '' })) as any };
+      case 'pending': return { ...base, columns: [C('roll_no', 'Roll no'), C('name', 'Name'), C('level', 'Level'), C('shift', 'Shift'), C('centre_code', 'Centre'), C('centre', 'Centre name')], rows: (await list(Prisma.sql`and s.id is null`, Prisma.sql`l.sort_order, g.roll_no`)) as any };
+      case 'adjusted': need(ctx, 'marks.enter'); return { ...base, columns: [C('roll_no', 'Roll no'), C('name', 'Name'), C('level', 'Level'), C('original_marks', 'Original', true), C('marks', 'Final', true), C('diff', 'Change', true), C('source', 'Came from'), C('adjust_reason', 'Reason')], rows: (await list(Prisma.sql`and s.adjust_reason is not null`, byPlace)).map((r) => ({ ...r, diff: Math.round((r.marks! - r.original_marks!) * 100) / 100, source: SOURCE[r.source!] ?? '' })) as any };
+      case 'zones': { const rows = await tx.$queryRaw<any[]>`select zone_name, centres::int, registered::int, with_marks::int, average::float, p1::int, p2::int, p3::int from report_zone_summary(${f.championship}::uuid, ${f.shift || null}::uuid, ${f.level || null}::uuid)`, sum = (k: string) => rows.reduce((t, r) => t + r[k], 0);
+        if (rows.length > 1) rows.push({ zone_name: 'Total', centres: sum('centres'), registered: sum('registered'), with_marks: sum('with_marks'), average: null, p1: sum('p1'), p2: sum('p2'), p3: sum('p3') });
+        return { ...base, columns: [C('zone_name', 'Zone'), C('centres', 'Centres', true), C('registered', 'Students', true), C('with_marks', 'With marks', true), C('average', 'Average', true), C('p1', '1st', true), C('p2', '2nd', true), C('p3', '3rd', true)], rows }; }
+      case 'matrix': { const cells = await tx.$queryRaw<any[]>`select centre_id, centre_code, centre_name, zone_name, level_code, level_order, registered::int, p1::int, p2::int, p3::int, p4::int, p5::int, other::int from report_centre_matrix(${f.championship}::uuid, ${f.zone || null}::uuid, ${f.shift || null}::uuid) where (${f.centre || null}::uuid is null or centre_id = ${f.centre || null}::uuid) and (${f.level || null}::uuid is null or level_code = ${level?.code ?? null})`;
+        const levels = [...new Map(cells.sort((a, b) => a.level_order - b.level_order).map((c) => [c.level_code, c.level_order])).keys()], ps = ['p1', 'p2', 'p3', 'p4', 'p5', 'other'], rows: any[] = [], total: any = { code: '', name: 'Total', total: 0, ...Object.fromEntries([...ps, ...levels.map((l) => `l_${l}`)].map((k) => [k, 0])) };
+        for (const g of Map.groupBy(cells, (c) => c.centre_id as string).values()) { const r: any = { code: g[0].centre_code, name: g[0].centre_name, zone: g[0].zone_name, total: 0 }; for (const p of ps) r[p] = 0; for (const c of g) { r[`l_${c.level_code}`] = c.registered; r.total += c.registered; total[`l_${c.level_code}`] += c.registered; total.total += c.registered; for (const p of ps) { r[p] += c[p]; total[p] += c[p]; } } rows.push(r); }
+        rows.sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true })); if (rows.length > 1) rows.push(total);
+        return { ...base, columns: [C('code', 'Code'), C('name', 'Centre'), C('zone', 'Zone'), ...levels.map((l) => C(`l_${l}`, l.replace(/\s/g, ''), true)), C('total', 'Total', true), C('p1', '1st', true), C('p2', '2nd', true), C('p3', '3rd', true), C('p4', '4th', true), C('p5', '5th', true), C('other', 'Other', true)], rows }; }
+    }
+  }, 60_000); }
+export const logExport = (ctx: Ctx, kind: string, format: string, filters: object, rows: number) => db(ctx, (tx) => tx.report_exports.create({ data: { org_id: ctx.org.id, kind, format, filters: filters as any, row_count: rows, created_by: ctx.userId } })).then(() => {});
+
+export const dashboard = (ctx: Ctx, championship: string) => db(ctx, async (tx) => ({
+  totals: (await tx.$queryRaw<{ students: number; pending: number; marked: number; published: number; centres: number; adjusted: number }[]>`select count(*)::int as students, count(*) filter (where g.status = 'pending')::int as pending, count(s.id)::int as marked, count(s.published_at)::int as published, count(distinct g.centre_id)::int as centres, count(s.adjust_reason)::int as adjusted from registrations g left join results s on s.registration_id = g.id and s.deleted_at is null where g.championship_id = ${championship}::uuid and g.deleted_at is null`)[0]!,
+  levels: await tx.$queryRaw<{ id: string; code: string; students: number; marked: number }[]>`select l.id, l.code, count(g.id)::int as students, count(s.id)::int as marked from levels l left join registrations g on g.level_id = l.id and g.deleted_at is null left join results s on s.registration_id = g.id and s.deleted_at is null where l.championship_id = ${championship}::uuid group by l.id having count(g.id) > 0 order by l.sort_order`,
+  zones: await tx.$queryRaw<{ name: string; students: number }[]>`select z.name, count(*)::int as students from registrations g join centres c on c.id = g.centre_id join zones z on z.id = c.zone_id where g.championship_id = ${championship}::uuid and g.deleted_at is null group by z.id order by 2 desc, 1`,
+  shifts: await tx.$queryRaw<{ name: string; timing: string | null; students: number; marked: number }[]>`select h.name, h.timing, count(*)::int as students, count(s.id)::int as marked from registrations g join shifts h on h.id = g.shift_id left join results s on s.registration_id = g.id and s.deleted_at is null where g.championship_id = ${championship}::uuid and g.deleted_at is null group by h.id order by h.sort_order`,
+  activity: await tx.audit_logs.findMany({ orderBy: { created_at: 'desc' }, take: 8, select: { id: true, actor_name: true, action: true, data: true, created_at: true } }),
+}));

@@ -1,0 +1,4 @@
+import { redirect } from 'next/navigation'; import { getCtx, getUser, waitingFor } from '@/lib/session'; import { Gate } from '@/ui/gate'; import { SignOutButton } from '@/ui/signout';
+export const metadata = { title: 'Waiting for approval' };
+export default async function Page() { const u = await getUser(); if (!u) redirect('/login'); if (u.super) redirect('/platform'); if (await getCtx()) redirect('/'); const org = await waitingFor(u.id);
+  return <Gate><div className="x-stack"><h2 className="x-h1">{org ? 'Waiting for approval' : 'This login is not active'}</h2><p>{org ? `${org} has been told that ${u.name} wants to join. You can start as soon as they approve it.` : 'It was closed, or the company is on hold. Please call your organiser.'}</p>{u.username && <div className="slip"><span className="x-soft">Your username</span><b>{u.username}</b></div>}<div className="x-row"><a className="x-btn p" href="/waiting">Check again</a><SignOutButton /></div></div></Gate>; }

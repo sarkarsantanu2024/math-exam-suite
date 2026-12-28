@@ -1,0 +1,2 @@
+import { can, type Role } from '@suite/core/permissions'; import Link from 'next/link';
+export const NoChampionship = ({ role }: { role: Role }) => <div className="x-panel x-empty"><b>No championship yet</b>{can(role, 'setup.manage') ? <>Start by naming this year&apos;s exam or championship. Levels and shifts are filled in for you.<br /><Link className="x-btn p" href="/setup">Set up a championship</Link></> : 'Your organiser has not opened one yet.'}</div>;

@@ -1,0 +1,382 @@
+// Column names are snake_case on purpose: ranking and reports are SQL, so both sides read the same names.
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---- Better Auth (platform level, not tenant data) ----
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  username      String?   @unique // lower case; made by the organiser for centres and staff
+  phone         String?   @unique // digits only; organisers sign in with it
+  contact_email String? // optional, only for notification emails
+  super_admin   Boolean   @default(false) // the app role cannot write this column
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @default(now()) @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ---- Tenancy ----
+model organisations {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name          String
+  slug          String   @unique
+  primary_color String   @default("#17594a")
+  roll_pattern  String   @default("G-{n:3}")
+  phone         String?
+  area          String?
+  city          String?
+  state         String?
+  status        String   @default("active") // active | suspended
+  created_at    DateTime @default(now()) @db.Timestamptz
+  updated_at    DateTime @default(now()) @updatedAt @db.Timestamptz
+}
+
+model memberships {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id     String    @db.Uuid
+  user_id    String
+  role       String
+  zone_id    String?   @db.Uuid
+  centre_id  String?   @db.Uuid
+  shift_ids  String[]  @default([]) @db.Uuid
+  created_at DateTime  @default(now()) @db.Timestamptz
+  updated_at DateTime  @default(now()) @updatedAt @db.Timestamptz
+  deleted_at DateTime? @db.Timestamptz
+
+  @@unique([org_id, user_id])
+  @@index([user_id])
+}
+
+model audit_logs {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id     String   @db.Uuid
+  actor_id   String?
+  actor_name String?
+  action     String
+  entity     String
+  entity_id  String?
+  data       Json?
+  created_at DateTime @default(now()) @db.Timestamptz
+
+  @@index([org_id, created_at(sort: Desc)])
+}
+
+// ---- Championship setup ----
+model championships {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id       String    @db.Uuid
+  name         String
+  year         Int
+  status       String    @default("draft")
+  ranking_rule Json      @default("{\"type\":\"strict\",\"scope\":\"championship\"}")
+  venue        String?
+  event_date   DateTime? @db.Date
+  created_at   DateTime  @default(now()) @db.Timestamptz
+  updated_at   DateTime  @default(now()) @updatedAt @db.Timestamptz
+  deleted_at   DateTime? @db.Timestamptz
+  levels       levels[]
+  registrations registrations[]
+
+  @@index([org_id])
+}
+
+model zones {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id     String    @db.Uuid
+  name       String
+  created_at DateTime  @default(now()) @db.Timestamptz
+  updated_at DateTime  @default(now()) @updatedAt @db.Timestamptz
+  centres    centres[]
+
+  @@unique([org_id, name])
+}
+
+model shifts {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id        String          @db.Uuid
+  name          String
+  sort_order    Int             @default(0)
+  timing        String? // shown on admit cards, e.g. "Sunday 11 Jan, 10:00 to 11:00"
+  created_at    DateTime        @default(now()) @db.Timestamptz
+  updated_at    DateTime        @default(now()) @updatedAt @db.Timestamptz
+  grade_bands   grade_bands[]
+  centres       centres[]
+  registrations registrations[]
+
+  @@unique([org_id, name])
+}
+
+model centres {
+  id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id         String          @db.Uuid
+  code           String
+  name           String
+  kind           String          @default("centre")
+  zone_id        String          @db.Uuid
+  shift_id       String?         @db.Uuid
+  contact_person String?
+  phone          String?
+  email          String?
+  address        String?
+  status         String          @default("active")
+  legacy_id      String?
+  created_at     DateTime        @default(now()) @db.Timestamptz
+  updated_at     DateTime        @default(now()) @updatedAt @db.Timestamptz
+  zone           zones           @relation(fields: [zone_id], references: [id])
+  shift          shifts?         @relation(fields: [shift_id], references: [id])
+  registrations  registrations[]
+
+  @@unique([org_id, code])
+  @@index([zone_id])
+}
+
+model master_levels {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id     String   @db.Uuid
+  code       String
+  code_key   String // code without case, spaces or punctuation: blocks "L-1" vs "l - 1"
+  sort_order Int
+  created_at DateTime @default(now()) @db.Timestamptz
+  levels     levels[]
+
+  @@unique([org_id, code_key])
+}
+
+model levels {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String          @db.Uuid
+  championship_id String          @db.Uuid
+  master_level_id String          @db.Uuid
+  code            String
+  sort_order      Int
+  max_marks       Decimal         @default(100) @db.Decimal(8, 2)
+  created_at      DateTime        @default(now()) @db.Timestamptz
+  updated_at      DateTime        @default(now()) @updatedAt @db.Timestamptz
+  championship    championships   @relation(fields: [championship_id], references: [id])
+  master_level    master_levels   @relation(fields: [master_level_id], references: [id])
+  registrations   registrations[]
+  grade_bands     grade_bands[]
+
+  @@unique([championship_id, master_level_id])
+  @@index([org_id])
+}
+
+// One row of a printed GRADE table: marks min_marks..max_marks earn this position.
+// shift_id null = every shift; a row set for one shift replaces the general one for that shift.
+model grade_bands {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String   @db.Uuid
+  championship_id String   @db.Uuid
+  level_id        String   @db.Uuid
+  shift_id        String?  @db.Uuid
+  position        Int
+  min_marks       Decimal  @db.Decimal(8, 2)
+  max_marks       Decimal  @db.Decimal(8, 2)
+  created_at      DateTime @default(now()) @db.Timestamptz
+  level           levels   @relation(fields: [level_id], references: [id], onDelete: Cascade)
+  shift           shifts?  @relation(fields: [shift_id], references: [id])
+
+  @@index([level_id, shift_id])
+  @@index([championship_id])
+}
+
+// ---- Students and results ----
+model students {
+  id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id         String          @db.Uuid
+  home_centre_id String          @db.Uuid
+  name           String
+  dob            DateTime?       @db.Date
+  guardian_name  String?
+  guardian_phone String?
+  consent_at     DateTime?       @db.Timestamptz
+  legacy_id      String?
+  created_at     DateTime        @default(now()) @db.Timestamptz
+  updated_at     DateTime        @default(now()) @updatedAt @db.Timestamptz
+  deleted_at     DateTime?       @db.Timestamptz
+  registrations  registrations[]
+
+  @@index([org_id, name])
+}
+
+model registrations {
+  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String         @db.Uuid
+  championship_id String         @db.Uuid
+  student_id      String         @db.Uuid
+  centre_id       String         @db.Uuid
+  level_id        String         @db.Uuid
+  shift_id        String         @db.Uuid
+  roll_no         String
+  status          String         @default("approved")
+  external_ref    String?
+  created_at      DateTime       @default(now()) @db.Timestamptz
+  updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz
+  deleted_at      DateTime?      @db.Timestamptz
+  championship    championships  @relation(fields: [championship_id], references: [id])
+  student         students       @relation(fields: [student_id], references: [id])
+  centre          centres        @relation(fields: [centre_id], references: [id])
+  level           levels         @relation(fields: [level_id], references: [id])
+  shift           shifts         @relation(fields: [shift_id], references: [id])
+  result          results?
+  certificate     certificates?
+
+  @@index([championship_id, level_id])
+  @@index([championship_id, centre_id])
+  @@index([student_id])
+}
+
+model results {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String        @db.Uuid
+  championship_id String        @db.Uuid
+  registration_id String        @unique @db.Uuid
+  marks           Decimal       @db.Decimal(8, 2) // final marks, used for ranking
+  original_marks  Decimal       @db.Decimal(8, 2) // as entered, imported or scanned, before any adjustment
+  adjust_reason   String?
+  position        Int?
+  position_source String        @default("computed")
+  override_reason String?
+  source          String        @default("manual")
+  external_ref    String?
+  published_at    DateTime?     @db.Timestamptz
+  created_at      DateTime      @default(now()) @db.Timestamptz
+  updated_at      DateTime      @default(now()) @updatedAt @db.Timestamptz
+  deleted_at      DateTime?     @db.Timestamptz
+  registration    registrations @relation(fields: [registration_id], references: [id])
+
+  @@index([championship_id])
+}
+
+model certificates {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String        @db.Uuid
+  registration_id String        @unique @db.Uuid
+  token           String        @unique
+  issued_at       DateTime      @default(now()) @db.Timestamptz
+  registration    registrations @relation(fields: [registration_id], references: [id])
+}
+
+model import_batches {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String        @db.Uuid
+  championship_id String        @db.Uuid
+  kind            String
+  filename        String
+  status          String        @default("preview")
+  total_rows      Int           @default(0)
+  error_rows      Int           @default(0)
+  created_by      String
+  created_at      DateTime      @default(now()) @db.Timestamptz
+  committed_at    DateTime?     @db.Timestamptz
+  rows            import_rows[]
+
+  @@index([org_id, championship_id])
+}
+
+model import_rows {
+  id       String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id   String         @db.Uuid
+  batch_id String         @db.Uuid
+  row_no   Int
+  data     Json
+  errors   Json           @default("[]")
+  undo     Json?
+  batch    import_batches @relation(fields: [batch_id], references: [id], onDelete: Cascade)
+
+  @@index([batch_id, row_no])
+}
+
+model report_exports {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id     String   @db.Uuid
+  kind       String
+  format     String
+  filters    Json
+  row_count  Int
+  created_by String
+  created_at DateTime @default(now()) @db.Timestamptz
+
+  @@index([org_id, created_at(sort: Desc)])
+}
+
+model notifications {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id     String    @db.Uuid
+  user_id    String
+  kind       String
+  title      String
+  body       String
+  href       String?
+  group_key  String // unread notifications with the same key are merged and counted
+  count      Int       @default(1)
+  read_at    DateTime? @db.Timestamptz
+  created_at DateTime  @default(now()) @db.Timestamptz
+
+  @@index([org_id, user_id, read_at, created_at(sort: Desc)])
+}
+
+model rate_limits {
+  key          String   @id
+  window_start DateTime @db.Timestamptz
+  hits         Int
+}

@@ -1,0 +1,41 @@
+import { createMathScan, databaseStorage, diskStorage, httpOcr, type Actor, type MathScanHost } from '@nexvora/mathscan';
+import { mathscanPermissions } from './permissions';
+import { ADMINS, AppError, audit, db, notify, pool, recompute, writeMarks, type Ctx } from '@suite/core';
+
+// The only place that knows both products. Remove this package and the portal has no trace of MathScan.
+export const MATHSCAN_PATH = '/mathscan', MATHSCAN_API = '/api/mathscan';
+const ref = (examId: string) => `mathscan:${examId}`, ctxOf = (a: Actor) => a.host as Ctx;
+
+export function portalHost(getCtx: (req: Request) => Promise<Ctx | null>): MathScanHost {
+  return {
+    async authenticate(req) { const c = await getCtx(req); return c && { tenantId: c.org.id, tenantName: c.org.name, userId: c.userId, name: c.userName, permissions: mathscanPermissions(c.role), host: c }; },
+    listGroups: (a) => db(ctxOf(a), async (tx) => (await tx.levels.findMany({ where: { championship: { status: 'active', deleted_at: null } }, include: { championship: true }, orderBy: [{ championship: { year: 'desc' } }, { sort_order: 'asc' }] })).map((l) => ({ ref: l.id, name: `${l.code}, ${l.championship.name} ${l.championship.year}`, maxMarks: Number(l.max_marks) }))),
+    listLearners: (a, groupRef) => db(ctxOf(a), async (tx) => (await tx.registrations.findMany({ where: { level_id: groupRef, deleted_at: null, status: 'approved' }, include: { student: true, centre: { include: { zone: true } }, shift: true }, orderBy: [{ shift: { sort_order: 'asc' } }, { roll_no: 'asc' }] }))
+      .map((r) => ({ ref: r.id, name: r.student.name, code: r.roll_no, meta: { Shift: r.shift.name, Centre: `${r.centre.code} ${r.centre.name}`, Zone: r.centre.zone.name } }))),
+    async onResult(a, r, { overwrite }) {
+      const c = ctxOf(a);
+      await db(c, async (tx) => {
+        const old = await tx.results.findUnique({ where: { registration_id: r.learnerRef } }), live = old && !old.deleted_at, same = live && Number(old.original_marks) === r.marks;
+        if (live && same && old.external_ref === ref(r.examId)) return; // already delivered; keeps any later adjustment
+        if (live && !overwrite) {
+          if (old.external_ref !== ref(r.examId)) throw new AppError(`This student already has ${old.marks} marks from ${old.source === 'external' ? 'another scanned exam' : old.source === 'import' ? 'a file' : 'manual entry'}. Use "Replace marks" to overwrite.`);
+          if (old.adjust_reason) throw new AppError(`The marks were adjusted to ${old.marks} (${old.adjust_reason}). Use "Replace marks" to overwrite.`);
+          if (old.published_at) throw new AppError(`The result is already published with ${old.marks} marks. Use "Replace marks" to overwrite.`);
+        }
+        const w = await writeMarks(tx, c, r.learnerRef, r.marks, 'external', ref(r.examId)); await recompute(tx, w.championship, w.level);
+        await audit(tx, c, 'marks.scanned', 'result', w.result.id, { exam: r.examTitle, marks: r.marks, from: live ? Number(old.marks) : null, overwrite });
+      }).catch((e) => { const m = /Marks [\d.]+ are above the maximum [\d.]+/.exec(String(e?.message)); throw m ? new AppError(m[0]) : e instanceof AppError ? e : (console.error(e), new AppError('The portal could not save the marks.')); });
+    },
+    async onResultWithdrawn(a, r) {
+      await db(ctxOf(a), async (tx) => { const old = await tx.results.findUnique({ where: { registration_id: r.learnerRef }, include: { registration: true } });
+        if (!old || old.deleted_at || old.external_ref !== ref(r.examId)) return; // never touch marks MathScan did not write
+        if (old.published_at) throw new AppError('This result is published. Unpublish it in Results first.');
+        await tx.results.update({ where: { id: old.id }, data: { deleted_at: new Date(), position: null, position_source: 'computed', override_reason: null } }); await recompute(tx, old.championship_id, old.registration.level_id); await audit(tx, ctxOf(a), 'marks.scan_reopened', 'result', old.id); });
+    },
+    notify: (a, n) => db(ctxOf(a), (tx) => notify(tx, ctxOf(a), { to: [...ADMINS, 'examiner'], kind: 'mathscan', title: n.title, body: n.body, href: `${MATHSCAN_PATH}/${n.path}`, key: `mathscan:${n.kind}` })),
+  };
+}
+const g = globalThis as unknown as { __mathscan?: ReturnType<typeof createMathScan> };
+export function mountMathScan(getCtx: (req: Request) => Promise<Ctx | null>, background: (work: () => Promise<void>) => void) {
+  return (g.__mathscan ??= createMathScan({ pool, storage: (process.env.MATHSCAN_STORAGE ?? (process.env.VERCEL ? 'database' : 'disk')) === 'database' ? databaseStorage(pool) : diskStorage(process.env.MATHSCAN_STORAGE_DIR ?? '.data/mathscan'), ocr: httpOcr(process.env.OCR_URL ?? 'http://127.0.0.1:8190', process.env.OCR_TOKEN ?? ''), host: portalHost(getCtx), basePath: MATHSCAN_API, background }));
+}

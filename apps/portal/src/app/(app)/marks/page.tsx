@@ -1,0 +1,3 @@
+import { listStudents, lookups } from '@suite/core'; import { pageNo, readFilters, type SP } from '@/lib/filters'; import { page } from '@/lib/session'; import { NoChampionship } from '@/ui/nochamp'; import { Marks } from './view';
+export const metadata = { title: 'Marks' };
+export default async function Page({ searchParams }: SP) { const { ctx, champ } = await page('marks.enter'), sp = await searchParams; if (!champ) return <NoChampionship role={ctx.role} />; const p = pageNo(sp), d = await listStudents(ctx, readFilters(sp, champ.id), p); return <Marks role={ctx.role} championship={champ.id} look={await lookups(ctx, champ.id)} rows={d.rows} total={d.total} page={p} />; }
