@@ -3,7 +3,7 @@ import pg from 'pg';
 import { Prisma, PrismaClient } from './generated/client';
 import { can, type Action, type Role } from './permissions';
 
-export type Org = { id: string; name: string; slug: string; primary_color: string; roll_pattern: string };
+export type Org = { id: string; name: string; slug: string; primary_color: string; roll_pattern: string; logo: string | null };
 export type Ctx = { userId: string; userName: string; role: Role; zoneId: string | null; centreId: string | null; shiftIds: string[]; org: Org; super?: boolean };
 export type Tx = Prisma.TransactionClient;
 export { Prisma };

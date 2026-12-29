@@ -5,6 +5,7 @@ export * from './permissions';
 export * from './grades';
 export * from './notify';
 export * from './setup';
+export * from './brand';
 export { addStudent, archiveStudent, listStudents, setStatus, updateStudent, formatRoll, type Filters, type StudentRow } from './students';
 export * from './marks';
 export * from './imports';

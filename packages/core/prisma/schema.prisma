@@ -81,6 +81,7 @@ model organisations {
   slug          String   @unique
   primary_color String   @default("#17594a")
   roll_pattern  String   @default("G-{n:3}")
+  logo          String? // version of the picture in organisation_logos, null when there is none
   phone         String?
   area          String?
   city          String?
@@ -88,6 +89,12 @@ model organisations {
   status        String   @default("active") // active | suspended
   created_at    DateTime @default(now()) @db.Timestamptz
   updated_at    DateTime @default(now()) @updatedAt @db.Timestamptz
+}
+
+model organisation_logos {
+  org_id     String   @id @db.Uuid
+  data       Bytes // PNG
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamptz
 }
 
 model memberships {

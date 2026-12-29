@@ -5,9 +5,11 @@ import { AppError, audit, db, dbUser, need, pool, prisma, rateLimit, type Ctx, t
 import { ADMINS, notify } from './notify';
 import { can, ROLES, type Role } from './permissions';
 import { createOrg } from './setup';
+import { suggestUsername } from './username';
 
+/** Never handed out by newPin(). */
 const OBVIOUS = new Set(['1234', '4321', '2580', '1212', '1122', '2000', '6969', ...Array.from({ length: 10 }, (_, d) => String(d).repeat(4))]);
-export const Pin = z.string().regex(/^\d{4}$/, 'The PIN is 4 digits').refine((p) => !OBVIOUS.has(p), 'That PIN is too easy to guess. Choose another.');
+export const Pin = z.string().regex(/^\d{4}$/, 'The PIN is 4 digits'); // people may choose any 4 digits, easy ones too
 export const Phone = z.string().transform((p) => p.replace(/\D/g, '').replace(/^(91|0)(?=\d{10}$)/, '')).pipe(z.string().regex(/^[6-9]\d{9}$/, 'Enter a 10 digit mobile number'));
 const Username = z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9._-]{2,29}$/, 'Username: 3 to 30 letters or numbers, starting with a letter');
 const newPin = () => { for (;;) { const p = String(randomInt(10000)).padStart(4, '0'); if (!OBVIOUS.has(p)) return p; } };
@@ -18,18 +20,18 @@ async function createUser(d: { name: string; username?: string; phone?: string; 
   try { await c.query('begin');
     await c.query('insert into "user"(id, name, email, username, phone) values ($1,$2,$3,$4,$5)', [id, d.name, `${id}@login.local`, d.username ?? null, d.phone ?? null]);
     await c.query(`insert into account(id, "accountId", "providerId", "userId", password) values ($1,$2,'credential',$2,$3)`, [randomUUID(), id, hash]); await c.query('commit'); return id;
-  } catch (e: any) { await c.query('rollback'); if (e.code === '23505') throw new AppError(d.username ? `Username ${d.username} is taken. Choose another.` : 'This phone number already has an account. Sign in instead.'); throw e; } finally { c.release(); }
+  } catch (e: any) { await c.query('rollback'); if (e.code === '23505') throw new AppError(/phone/.test(String(e.constraint)) ? 'This phone number already has an account. Sign in instead.' : `Username ${d.username} is taken. Try ${d.username!.slice(0, 26)}${randomInt(10, 1000)}, or choose another.`); throw e; } finally { c.release(); }
 }
 
-export const SignUp = z.object({ name: z.string().trim().min(2, 'Enter your name').max(80), company: z.string().trim().min(2, 'Enter the company or centre name').max(80), phone: Phone, pin: Pin, confirm: z.string(), area: z.string().trim().min(2, 'Enter the area or locality').max(80), state: z.string().trim().min(2, 'Choose the state').max(60), city: z.string().trim().min(2, 'Enter the city').max(60) }).refine((d) => d.pin === d.confirm, { path: ['confirm'], message: 'The two PINs are not the same' });
-export async function signUp(input: unknown, ip: string) { const d = SignUp.parse(input); await rateLimit(`signup:${ip}`, 10, 3600);
-  const id = await createUser({ name: d.name, phone: d.phone, pin: d.pin }); const ctx = await createOrg({ id, name: d.name }, { name: d.company, phone: d.phone, area: d.area, city: d.city, state: d.state }); return ctx.org.id; }
+export const SignUp = z.object({ name: z.string().trim().min(2, 'Enter your name').max(80), company: z.string().trim().min(2, 'Enter the company or centre name').max(80), phone: Phone, username: Username.optional(), pin: Pin, confirm: z.string(), area: z.string().trim().min(2, 'Enter the area or locality').max(80), state: z.string().trim().min(2, 'Choose the state').max(60), city: z.string().trim().min(2, 'Enter the city').max(60) }).refine((d) => d.pin === d.confirm, { path: ['confirm'], message: 'The two PINs are not the same' });
+export async function signUp(input: unknown, ip: string) { const d = SignUp.parse(input); await rateLimit(`signup:${ip}`, 200, 3600);
+  const id = await createUser({ name: d.name, username: d.username, phone: d.phone, pin: d.pin }); const ctx = await createOrg({ id, name: d.name }, { name: d.company, phone: d.phone, area: d.area, city: d.city, state: d.state }); return ctx.org.id; }
 
-export const CentreSignUp = z.object({ centre: z.string().trim().min(2, 'Enter the centre name').max(80), pin: Pin, confirm: z.string(), code: z.string().trim().toLowerCase().max(60).optional() }).refine((d) => d.pin === d.confirm, { path: ['confirm'], message: 'The two PINs are not the same' });
-/** A centre opens its own account with a name and a PIN. With an organiser code it asks to join that company; without one it stands alone. */
-export async function signUpCentre(input: unknown, ip: string) { const d = CentreSignUp.parse(input); await rateLimit(`signup:${ip}`, 10, 3600);
-  const stem = (d.centre.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '').replace(/^\d+/, '') || 'centre').slice(0, 16).padEnd(3, 'x'); let id = '', username = stem;
-  for (let t = 0; !id; t++) try { id = await createUser({ name: d.centre, username, pin: d.pin }); } catch (e) { if (!(e instanceof AppError) || t > 6) throw e; username = `${stem}${randomInt(10, 10000)}`; }
+export const CentreSignUp = z.object({ centre: z.string().trim().min(2, 'Enter the centre name').max(80), username: Username.optional(), pin: Pin, confirm: z.string(), code: z.string().trim().toLowerCase().max(60).optional() }).refine((d) => d.pin === d.confirm, { path: ['confirm'], message: 'The two PINs are not the same' });
+/** A centre opens its own account with a name, a username and a PIN. Without a username one is made from the name. With an organiser code it asks to join that company; without one it stands alone. */
+export async function signUpCentre(input: unknown, ip: string) { const d = CentreSignUp.parse(input); await rateLimit(`signup:${ip}`, 200, 3600);
+  const stem = suggestUsername(d.centre).slice(0, 16) || 'centre'; let id = '', username = d.username ?? stem;
+  for (let t = 0; !id; t++) try { id = await createUser({ name: d.centre, username, pin: d.pin }); } catch (e) { if (!(e instanceof AppError) || d.username || t > 6) throw e; username = `${stem}${randomInt(10, 10000)}`; }
   try {
     if (d.code) await dbUser(id, (tx) => tx.$queryRaw`select request_centre(${d.code}, ${d.centre})::text`);
     else { const c = await createOrg({ id, name: d.centre }, { name: d.centre }); await db(c, async (tx) => { const zone = (await tx.zones.findFirst({ where: { name: 'Direct' } }))!; await tx.centres.create({ data: { org_id: c.org.id, code: '001', name: d.centre, zone_id: zone.id } }); }); }

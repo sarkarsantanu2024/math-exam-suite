@@ -1,7 +1,7 @@
 import { contextsFor, db, unreadCount } from '@suite/core';
-import { modulesFor } from '@/lib/modules'; import { page } from '@/lib/session'; import { Shell } from '@/ui/shell';
+import { modulesFor } from '@/lib/modules'; import { page } from '@/lib/session'; import { logoUrl, Theme } from '@/ui/theme'; import { Shell } from '@/ui/shell';
 export default async function Layout({ children }: { children: React.ReactNode }) {
   const { user, ctx, champ, championships } = await page();
   const centre = ctx.centreId ? await db(ctx, (tx) => tx.centres.findUnique({ where: { id: ctx.centreId! }, select: { name: true } })) : null;
-  return <Shell place={centre?.name ?? null} role={ctx.role} org={ctx.org.name} orgId={ctx.org.id} user={user.name} superAdmin={!!ctx.super} orgs={user.super ? [] : (await contextsFor(user)).map((c) => ({ id: c.org.id, name: c.org.name }))} champs={championships.map((c) => ({ id: c.id, name: `${c.name} ${c.year}` }))} champ={champ?.id ?? null} unread={ctx.super ? 0 : await unreadCount(ctx)} modules={modulesFor(ctx.role)}>{children}</Shell>;
+  return <><Theme color={ctx.org.primary_color} /><Shell slug={ctx.org.slug} logo={logoUrl(ctx.org)} place={centre?.name ?? null} role={ctx.role} org={ctx.org.name} orgId={ctx.org.id} user={user.name} superAdmin={!!ctx.super} orgs={user.super ? [] : (await contextsFor(user)).map((c) => ({ id: c.org.id, name: c.org.name }))} champs={championships.map((c) => ({ id: c.id, name: `${c.name} ${c.year}` }))} champ={champ?.id ?? null} unread={ctx.super ? 0 : await unreadCount(ctx)} modules={modulesFor(ctx.role)}>{children}</Shell></>;
 }

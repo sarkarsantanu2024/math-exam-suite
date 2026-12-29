@@ -34,6 +34,7 @@ export const openChampionship = async (id: string) => safe(async () => { (await 
 export const createChampionship = async (f: FormData) => run(async (c) => { const h = await core.createChampionship(c, obj(f)); (await cookies()).set('champ', h.id, ONE_YEAR); return h.id; });
 export const updateChampionship = async (id: string, f: FormData) => run((c) => core.updateChampionship(c, id, obj(f)));
 export const updateOrg = async (f: FormData) => run((c) => core.updateOrg(c, obj(f)));
+export const saveBrand = async (f: FormData) => run(async (c) => { const l = f.get('logo'); await core.saveBrand(c, { primary_color: String(f.get('primary_color')), logo: l instanceof File && l.size ? new Uint8Array(await l.arrayBuffer()) : f.get('remove') ? null : undefined }); });
 export const addMasterLevel = async (code: string) => run(async (c) => { await core.addMasterLevel(c, code); });
 export const addLevel = async (ch: string, master: string, max: number) => run((c) => core.addLevel(c, ch, master, max));
 export const setLevelMax = async (id: string, max: string) => run((c) => core.setLevelMax(c, id, max));

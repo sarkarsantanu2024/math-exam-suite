@@ -1,0 +1,21 @@
+'use client';
+import { Field, Sheet, toast, toastError } from '@nexvora/ui'; import { DEFAULT_COLOR, themeOf } from '@suite/core/theme'; import { Copy, Upload } from 'lucide-react'; import { useEffect, useRef, useState } from 'react'; import { saveBrand } from '@/lib/actions'; import { toPng } from '@/lib/picture'; import { useAct } from '@/lib/use'; import { Logo } from '@/ui/logo';
+export type BrandOrg = { name: string; slug: string; primary_color: string; logo: string | null };
+export function BrandPanel({ org }: { org: BrandOrg }) {
+  const [open, setOpen] = useState(false), copy = async () => { await navigator.clipboard.writeText(`${location.origin}/login?org=${org.slug}`); toast('Sign-in link copied'); };
+  return <section className="x-panel"><header><h2 className="x-h2">Logo and colour</h2><button className="x-btn s" onClick={() => setOpen(true)}>Change</button></header>
+    <div className="x-pad x-stack"><div className="x-row nowrap"><Logo size={48} src={org.logo} /><span className="x-grow"><b>{org.name}</b><br /><span className="x-soft">All your centres and staff see this look.</span></span></div>
+      <p className="x-soft">Give centres your own sign-in page, with your logo and colour on it.</p><button className="x-btn s" style={{ justifySelf: 'start' }} onClick={copy}><Copy size={15} />Copy sign-in link</button></div>
+    {open && <BrandSheet org={org} onClose={() => setOpen(false)} />}</section>;
+}
+function BrandSheet({ org, onClose }: { org: BrandOrg; onClose: () => void }) {
+  const [color, setColor] = useState(org.primary_color), [pic, setPic] = useState<{ blob: Blob; url: string } | null>(null), [gone, setGone] = useState(false), [busy, act] = useAct(), file = useRef<HTMLInputElement>(null);
+  useEffect(() => () => { if (pic) URL.revokeObjectURL(pic.url); }, [pic]);
+  const src = pic?.url ?? (gone ? null : org.logo), { light } = themeOf(color);
+  const choose = async (f?: File) => { if (!f) return; try { const blob = await toPng(f); setPic({ blob, url: URL.createObjectURL(blob) }); setGone(false); } catch (e: any) { toastError(e.message); } };
+  const save = async () => { const f = new FormData(); f.set('primary_color', color); if (pic) f.set('logo', pic.blob, 'logo.png'); else if (gone) f.set('remove', '1'); if (await act(() => saveBrand(f), 'Saved')) onClose(); };
+  return <Sheet title="Logo and colour" onClose={onClose} onSubmit={save} foot={<button className="x-btn p" disabled={busy}>Save</button>}><div className="x-stack">
+    <div className="x-field"><span>Logo</span><div className="x-row"><Logo size={64} src={src} /><button type="button" className="x-btn s" onClick={() => file.current?.click()}><Upload size={16} />{src ? 'Change logo' : 'Upload logo'}</button>{src && <button type="button" className="x-btn s d" onClick={() => { setPic(null); setGone(true); }}>Remove</button>}</div><input ref={file} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden aria-label="Logo picture" onChange={(e) => { void choose(e.target.files?.[0]); e.target.value = ''; }} /><small>PNG, JPG, WebP or SVG. Also printed on admit cards and certificates.</small></div>
+    <Field label="Theme colour" hint="Very light colours are darkened where text has to be readable."><input className="x-in" type="color" value={color} onChange={(e) => setColor(e.target.value)} style={{ padding: 4 }} /></Field>{color !== DEFAULT_COLOR && <button type="button" className="x-link" style={{ justifySelf: 'start' }} onClick={() => setColor(DEFAULT_COLOR)}>Use the standard green</button>}
+    <div className="x-field"><span>Preview</span><div style={{ border: '1px solid var(--rule)', borderRadius: 6, overflow: 'hidden', background: '#fff', color: '#17211d' }}><div className="x-row nowrap" style={{ background: light.brand, color: '#fff', padding: '14px 16px', fontWeight: 650 }}><Logo size={34} src={src} />{org.name}</div><div className="x-row" style={{ padding: 16 }}><span style={{ background: light.brand, color: light.on, borderRadius: 6, padding: '8px 16px', fontWeight: 550 }}>Button</span><span style={{ background: light.soft, color: light.brand, borderRadius: 6, padding: '8px 12px', fontWeight: 600 }}>Menu item</span><span style={{ color: light.brand, textDecoration: 'underline' }}>Link</span></div></div></div></div></Sheet>;
+}

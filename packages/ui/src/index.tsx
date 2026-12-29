@@ -24,9 +24,10 @@ export function Messages() {
 export function Sheet({ title, onClose, children, foot, onSubmit }: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode; onSubmit?: (data: FormData) => void }) {
   const ref = useRef<HTMLDialogElement>(null), close = useRef(onClose); close.current = onClose;
   useEffect(() => {
-    const d = ref.current!; if (!d.open) d.showModal(); const token = Math.random().toString(36); history.pushState({ ...history.state, sheet: token }, ''); let popped = false;
+    const d = ref.current!; if (!d.open) d.showModal(); const token = Math.random().toString(36); let popped = false;
+    const t = setTimeout(() => history.pushState({ ...history.state, sheet: token }, '')); // later, because React's development double mount would otherwise go back and close the sheet at once
     const pop = () => { popped = true; close.current(); }; addEventListener('popstate', pop);
-    return () => { removeEventListener('popstate', pop); if (!popped && history.state?.sheet === token) history.back(); };
+    return () => { clearTimeout(t); removeEventListener('popstate', pop); if (!popped && history.state?.sheet === token) history.back(); };
   }, []);
   const drag = useRef<number | null>(null);
   const inner = <><div className="body">{children}</div>{foot && <footer>{foot}</footer>}</>;

@@ -28,7 +28,7 @@
 - Every company's rows are separated by PostgreSQL row level security. The app signs in as `portal_app`, which cannot bypass it. Company, role, centre, zone and shift are set for each transaction.
 - Marks keep the original value, the adjusted value, the reason and the person. The history cannot be edited by the app.
 - Ranking runs in one database function. A grade table decides the position; without one, highest marks rank first. A table for one shift wins over the general one. Positions set by hand stay.
-- PINs are hashed. Five wrong tries lock the login for 15 minutes, and obvious PINs are refused. Four digits remain weak by nature, so organisers should remove unused logins.
+- PINs are hashed. Five wrong tries lock the login for 15 minutes. People may choose any 4 digits, easy ones too. Four digits remain weak by nature, so organisers should remove unused logins.
 - A reading is accepted without a person only at 99% certainty and with no doubt flags. Everything else goes to Check.
 
 ## Different from the original specifications

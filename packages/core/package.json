@@ -6,7 +6,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./permissions": "./src/permissions.ts",
-    "./grades": "./src/grades.ts"
+    "./grades": "./src/grades.ts",
+    "./theme": "./src/theme.ts",
+    "./username": "./src/username.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -8,9 +8,9 @@ export const MASTER_LEVELS = ['K - 1', 'K - 2', 'K - 3', 'BASIC', 'S.F', 'B.F', 
 export const levelKey = (code: string) => code.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 type Person = { id: string; name: string; super?: boolean };
-const toOrg = (r: any): Org => ({ id: r.org_id ?? r.id, name: r.org_name ?? r.name, slug: r.slug, primary_color: r.primary_color, roll_pattern: r.roll_pattern });
+const toOrg = (r: any): Org => ({ id: r.org_id ?? r.id, name: r.org_name ?? r.name, slug: r.slug, primary_color: r.primary_color, roll_pattern: r.roll_pattern, logo: r.logo ?? null });
 export async function contextsFor(user: Person): Promise<Ctx[]> {
-  const rows = await dbUser(user.id, (tx) => tx.$queryRaw<any[]>`select m.role, m.zone_id, m.centre_id, m.shift_ids, o.id, o.name, o.slug, o.primary_color, o.roll_pattern from memberships m join organisations o on o.id = m.org_id where m.user_id = ${user.id} and m.deleted_at is null and o.status = 'active' and (m.centre_id is null or app_centre_open(m.centre_id)) order by m.created_at`);
+  const rows = await dbUser(user.id, (tx) => tx.$queryRaw<any[]>`select m.role, m.zone_id, m.centre_id, m.shift_ids, o.id, o.name, o.slug, o.primary_color, o.roll_pattern, o.logo from memberships m join organisations o on o.id = m.org_id where m.user_id = ${user.id} and m.deleted_at is null and o.status = 'active' and (m.centre_id is null or app_centre_open(m.centre_id)) order by m.created_at`);
   return rows.map((r) => ({ userId: user.id, userName: user.name, role: r.role as Role, zoneId: r.zone_id, centreId: r.centre_id, shiftIds: r.shift_ids, org: toOrg(r) }));
 }
 export type PlatformOrg = { id: string; name: string; slug: string; primary_color: string; roll_pattern: string; phone: string | null; area: string | null; city: string | null; state: string | null; status: string; created_at: Date; owner_name: string | null; centres: number; students: number; logins: number };
@@ -18,7 +18,9 @@ export type PlatformOrg = { id: string; name: string; slug: string; primary_colo
 export const platformOrgs = (userId: string) => dbUser(userId, (tx) => tx.$queryRaw<PlatformOrg[]>`select id, name, slug, primary_color, roll_pattern, phone, area, city, state, status, created_at, owner_name, centres::int, students::int, logins::int from platform_organisations()`);
 export const setOrgStatus = (userId: string, orgId: string, status: 'active' | 'suspended') => dbUser(userId, (tx) => tx.$executeRaw`select platform_set_status(${orgId}::uuid, ${status})`).then(() => {});
 /** A super admin works inside a company with organiser rights; every action carries their name in its history. */
-export async function superContext(user: Person, orgId: string): Promise<Ctx | null> { const o = (await platformOrgs(user.id)).find((x) => x.id === orgId); return o ? { userId: user.id, userName: `${user.name} (super admin)`, role: 'owner', zoneId: null, centreId: null, shiftIds: [], org: toOrg(o), super: true } : null; }
+export async function superContext(user: Person, orgId: string): Promise<Ctx | null> { const o = (await platformOrgs(user.id)).find((x) => x.id === orgId); if (!o) return null;
+  const ctx: Ctx = { userId: user.id, userName: `${user.name} (super admin)`, role: 'owner', zoneId: null, centreId: null, shiftIds: [], org: toOrg(o), super: true };
+  ctx.org.logo = (await db(ctx, (tx) => tx.organisations.findUnique({ where: { id: orgId }, select: { logo: true } })))?.logo ?? null; return ctx; }
 
 export async function createOrg(user: Person, d: { name: string; phone?: string; area?: string; city?: string; state?: string }) {
   const name = z.string().trim().min(2, 'Enter the company or centre name').max(80).parse(d.name), base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'org';
@@ -33,7 +35,7 @@ export async function createOrg(user: Person, d: { name: string; phone?: string;
   return ctx;
 }
 export const updateOrg = (ctx: Ctx, input: unknown) => { need(ctx, 'org.manage');
-  const d = z.object({ name: z.string().trim().min(2).max(80), primary_color: z.string().regex(/^#[0-9a-fA-F]{6}$/), roll_pattern: z.string().trim().max(20).regex(/\{n(:\d)?\}/, 'The pattern needs {n}, for example G-{n:3}') }).parse(input);
+  const d = z.object({ name: z.string().trim().min(2).max(80), roll_pattern: z.string().trim().max(20).regex(/\{n(:\d)?\}/, 'The pattern needs {n}, for example G-{n:3}') }).parse(input);
   return db(ctx, async (tx) => { await tx.organisations.update({ where: { id: ctx.org.id }, data: d }); await audit(tx, ctx, 'organisation.updated', 'organisation', ctx.org.id, d); }); };
 
 // ---- championships ----

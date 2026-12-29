@@ -9,7 +9,8 @@ const makeSuper = async () => { const u = await user('Boss'), c = new pg.Client(
 
 describe('sign up and sign in', () => {
   it('creates the organiser and company, then signs in by phone in any common form', async () => { const f = form(), org = await signUp(f, randomUUID()); const c = await byName(f.phone); expect(c).toMatchObject({ role: 'owner', org: { id: org, name: 'Bright Minds Abacus' } }); await login(f.phone, '7391'); await login(`+91 ${f.phone.slice(0, 5)} ${f.phone.slice(5)}`, '7391'); await expect(signUp(f, randomUUID())).rejects.toThrow('already has an account'); });
-  it('checks the form', async () => { for (const bad of [{ confirm: '1111' }, { pin: '12345', confirm: '12345' }, { pin: '1234', confirm: '1234' }, { pin: '777', confirm: '777' }, { phone: '12345' }, { city: '' }, { area: '' }, { company: '' }]) await expect(signUp(form(bad), randomUUID())).rejects.toThrow(); });
+  it('checks the form', async () => { for (const bad of [{ confirm: '1111' }, { pin: '12345', confirm: '12345' }, { pin: '777', confirm: '777' }, { pin: '12a4', confirm: '12a4' }, { phone: '12345' }, { city: '' }, { area: '' }, { company: '' }]) await expect(signUp(form(bad), randomUUID())).rejects.toThrow(); });
+  it('lets people choose an easy PIN', async () => { const f = form({ pin: '1234', confirm: '1234' }); await signUp(f, randomUUID()); await login(f.phone, '1234'); });
   it('locks after five wrong PINs, even with the right one, from any address', async () => { const f = form(); await signUp(f, randomUUID()); for (let i = 0; i < 5; i++) await expect(login(f.phone, '0001')).rejects.toThrow('not right'); await expect(login(f.phone, '7391')).rejects.toThrow('locked'); await expect(login('nobody-here', '0001')).rejects.toThrow('not right'); });
 });
 describe('logins made by the organiser', () => {

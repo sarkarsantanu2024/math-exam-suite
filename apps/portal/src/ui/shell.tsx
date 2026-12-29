@@ -2,23 +2,24 @@
 import { Award, BarChart3, Bell, Building2, FileText, Home, KeyRound, ListChecks, LogOut, Menu, Moon, PencilLine, ScanLine, Settings, Sun, UserCog, Users, type LucideIcon } from 'lucide-react';
 import { can, ROLES, type Action, type Role } from '@suite/core/permissions';
 import { Sheet } from '@nexvora/ui';
-import Link from 'next/link'; import { usePathname, useRouter } from 'next/navigation'; import { useState } from 'react';
+import Link from 'next/link'; import { usePathname, useRouter } from 'next/navigation'; import { useEffect, useState } from 'react';
 import { leaveOrg, openChampionship, openOrg, signOut } from '@/lib/actions'; import { useAct } from '@/lib/use'; import { Logo } from './logo';
 
 type Item = { href: string; label: string; icon: LucideIcon; need?: Action };
 const ICONS: Record<string, LucideIcon> = { scan: ScanLine };
 const NAV: Item[] = [{ href: '/', label: 'Home', icon: Home }, { href: '/students', label: 'Students', icon: Users, need: 'students.view' }, { href: '/marks', label: 'Marks', icon: PencilLine, need: 'marks.enter' }, { href: '/results', label: 'Results', icon: ListChecks, need: 'results.view' }, { href: '/grades', label: 'Grade tables', icon: Award, need: 'reports.view' }, { href: '/reports', label: 'Reports', icon: BarChart3, need: 'reports.view' }, { href: '/centres', label: 'Centres', icon: Building2, need: 'setup.manage' }, { href: '/people', label: 'Logins', icon: UserCog, need: 'staff.manage' }, { href: '/setup', label: 'Setup', icon: Settings, need: 'setup.manage' }];
-export type ShellProps = { place: string | null; role: Role; org: string; user: string; superAdmin: boolean; orgs: { id: string; name: string }[]; orgId: string; champs: { id: string; name: string }[]; champ: string | null; unread: number; modules: { href: string; label: string; icon: string }[]; children: React.ReactNode };
+export type ShellProps = { slug: string; logo: string | null; place: string | null; role: Role; org: string; user: string; superAdmin: boolean; orgs: { id: string; name: string }[]; orgId: string; champs: { id: string; name: string }[]; champ: string | null; unread: number; modules: { href: string; label: string; icon: string }[]; children: React.ReactNode };
 
 export function Shell(p: ShellProps) {
   const path = usePathname(), router = useRouter(), [more, setMore] = useState(false), [, act] = useAct();
+  useEffect(() => { if (!p.superAdmin) document.cookie = `brand=${p.slug}; path=/; max-age=31536000; samesite=lax`; }, [p.slug, p.superAdmin]); // the sign-in page on this device keeps the company's look
   const items: Item[] = NAV.filter((i) => !i.need || can(p.role, i.need)); items.splice(Math.min(3, items.length), 0, ...p.modules.map((m) => ({ ...m, icon: ICONS[m.icon] ?? FileText })));
   const on = (h: string) => (h === '/' ? path === '/' : path === h || path.startsWith(h + '/')) ? { 'aria-current': 'page' as const } : {}, tabs = items.slice(0, items.length > 5 ? 4 : 5), rest = items.slice(tabs.length);
   const theme = () => { const dark = getComputedStyle(document.documentElement).colorScheme === 'dark', t = dark ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.theme = t; };
   const out = async () => { await act(signOut); router.push('/login'); router.refresh(); };
   return <>{p.superAdmin && <div className="super"><span className="x-grow">Super admin inside {p.org}. Everything you do is recorded.</span><button className="x-link" style={{ color: 'inherit' }} onClick={async () => { await act(leaveOrg); router.push('/platform'); }}>All companies</button></div>}
     <div className="shell">
-      <aside className="rail"><div className="brand"><Logo /><span>{p.place ?? p.org}<small>{p.place ? `${p.org}, ${ROLES[p.role].toLowerCase()}` : ROLES[p.role]}</small></span></div><nav aria-label="Main">{items.map((i) => <Link key={i.href} href={i.href} {...on(i.href)}><i.icon size={19} />{i.label}</Link>)}</nav><hr /><nav style={{ flex: 'none' }}><Link href="/account" {...on('/account')}><KeyRound size={19} />My account</Link><a href="#" onClick={(e) => { e.preventDefault(); void out(); }}><LogOut size={19} />Sign out</a></nav></aside>
+      <aside className="rail"><div className="brand"><Logo size={p.logo ? 40 : 34} src={p.logo} /><span>{p.place ?? p.org}<small>{p.place ? `${p.org}, ${ROLES[p.role].toLowerCase()}` : ROLES[p.role]}</small></span></div><nav aria-label="Main">{items.map((i) => <Link key={i.href} href={i.href} {...on(i.href)}><i.icon size={19} />{i.label}</Link>)}</nav><hr /><nav style={{ flex: 'none' }}><Link href="/account" {...on('/account')}><KeyRound size={19} />My account</Link><a href="#" onClick={(e) => { e.preventDefault(); void out(); }}><LogOut size={19} />Sign out</a></nav></aside>
       <div style={{ minWidth: 0 }}>
         <header className="top">{p.champs.length ? <select className="x-in pick" aria-label="Championship" value={p.champ ?? ''} onChange={(e) => act(() => openChampionship(e.target.value))}>{p.champs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select> : <b>{p.org}</b>}<span className="x-grow" />
           {p.orgs.length > 1 && <select className="x-in x-d" style={{ width: 'auto' }} aria-label="Company" value={p.orgId} onChange={(e) => act(() => openOrg(e.target.value))}>{p.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
