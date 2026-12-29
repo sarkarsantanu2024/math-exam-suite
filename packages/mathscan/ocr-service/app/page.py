@@ -65,6 +65,8 @@ def flatten(img: np.ndarray) -> tuple[np.ndarray, int]:
     every mark gives four points. What lies outside the picture is black, so it can never pass for an empty box."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     found = _markers(gray)
+    if not found:
+        raise PageError("corners_missing", "No corner marks found. Only answer sheets printed from this portal can be scanned. If this is one, keep the whole sheet in the picture, flat and in focus.")
     if len(found) < 2:
         raise PageError("corners_missing", f"Only {len(found)} of 4 corner marks can be seen. At least two are needed. Capture the whole sheet, flat and in focus.")
 
