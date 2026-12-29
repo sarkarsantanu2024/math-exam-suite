@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type pg from 'pg';
 import { database } from './db';
-import type { OcrProvider, Reading, Region, Storage } from '../types';
+import type { OcrProvider, PaperTable, Reading, Region, Storage } from '../types';
 
 export function diskStorage(root: string): Storage {
   const at = (key: string) => {
@@ -48,6 +48,7 @@ export function httpOcr(url: string, token: string, timeoutMs = 60_000): OcrProv
     },
     async split(pdf, page) { const j = await call('/v1/split', pdf, { page: String(page) }); return { pages: j.pages, image: img(j.image) }; },
     async locate(image) { const j = await call('/v1/locate', image); return { qr: j.qr, sharpness: j.sharpness, corners: j.corners ?? 4, image: img(j.image) }; },
+    async paper(image) { const j = await call('/v1/paper', image); return { image: img(j.image), width: j.width, height: j.height, tables: j.tables as PaperTable[] }; },
     async read(flat, regions: Region[], corners = 4) { return (await call('/v1/read', flat, { regions: JSON.stringify(regions), corners: String(corners) })).answers as Reading[]; },
   };
 }

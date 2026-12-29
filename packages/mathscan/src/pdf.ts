@@ -1,6 +1,5 @@
-import { A4, BRAND, type Doc, finish, fit, fontFor, INK, newDoc, qr, RED, RULE, SOFT } from '@nexvora/print';
+import { A4, BRAND, type Doc, finish, fit, fontFor, INK, newDoc, qr, RULE, SOFT } from '@nexvora/print';
 import { EDGE, MARK, MARKERS, place, qrPlain, qrStudent, qrText } from './layout';
-import { canonical } from './evaluate';
 import type { Question, Settings } from './types';
 
 function frame(doc: Doc, code: string) {
@@ -79,41 +78,19 @@ export async function sheetsPdf(org: string, exam: { title: string; group_name: 
   return finish(doc);
 }
 
-export type LearnerReport = { exam: string; group: string; date: string; name: string; code: string; meta: Record<string, string>; remarks: string | null;
-  result: { marks: number; max: number; accuracy: number; correct: number; wrong: number; blank: number; unreadable: number };
-  answers: { no: number; prompt: string; answer: string; final: string | null; verdict: string; marks: number }[] };
+export type LearnerReport = { exam: string; group: string; date: string; name: string; code: string; meta: Record<string, string>; remarks: string | null; marks: number; max: number; grade: string };
 
-/** Individual results, each learner starting on a fresh page. */
+/** Result cards: marks, full marks and grade. Five on a page, to be cut apart. */
 export async function learnerPdf(org: string, list: LearnerReport[]) {
-  const doc = newDoc({ title: 'Individual result' }), m = 40, w = A4.w - 2 * m;
-  for (const r of list) {
-    const head = () => { doc.addPage(); doc.rect(0, 0, A4.w, 8).fill(BRAND); fit(doc, org, m, 26, w, 10, { color: SOFT }); fit(doc, r.exam, m, 40, w, 17, { bold: true }); fit(doc, `${r.group}  ·  ${r.date}`, m, 63, w, 9.5, { color: SOFT }); };
-    head();
-    doc.rect(m, 84, w, 62).lineWidth(0.8).stroke(INK);
-    fit(doc, r.name, m + 12, 93, w - 170, 15, { bold: true }); fit(doc, [r.code, ...Object.entries(r.meta).map(([k, v]) => `${k} ${v}`)].join('  ·  '), m + 12, 117, w - 170, 9, { color: SOFT });
-    fit(doc, `${r.result.marks} / ${r.result.max}`, A4.w - m - 160, 91, 148, 21, { bold: true, align: 'right', color: BRAND }); fit(doc, `${r.result.accuracy}% correct`, A4.w - m - 160, 119, 148, 9.5, { align: 'right', color: SOFT });
-    fit(doc, `Correct ${r.result.correct}     Wrong ${r.result.wrong}     Not answered ${r.result.blank}     Unreadable ${r.result.unreadable}`, m, 156, w, 10);
-    let y0 = 178; const cols = 2, cw = (w - 14) / cols, rh = 15; let per = Math.floor((A4.h - 90 - y0) / rh), i = 0;
-    while (i < r.answers.length) {
-      for (let c = 0; c < cols; c++) {
-        const slice = r.answers.slice(i, i + per); if (!slice.length) break; const x = m + c * (cw + 14);
-        fit(doc, 'No', x, y0 - 13, 20, 7.5, { color: SOFT }); fit(doc, 'Question', x + 22, y0 - 13, 80, 7.5, { color: SOFT }); fit(doc, 'Written', x + cw - 118, y0 - 13, 44, 7.5, { color: SOFT, align: 'right' }); fit(doc, 'Answer', x + cw - 70, y0 - 13, 44, 7.5, { color: SOFT, align: 'right' });
-        slice.forEach((a, k) => {
-          const y = y0 + k * rh, bad = a.verdict === 'wrong' || a.verdict === 'unreadable';
-          fit(doc, `${a.no}`, x, y, 20, 8.5, { color: SOFT }); fit(doc, a.prompt, x + 22, y, cw - 146, 8.5, { min: 5.5 });
-          fit(doc, a.verdict === 'unreadable' ? 'unreadable' : a.final || '–', x + cw - 118, y, 44, 8.5, { align: 'right', color: bad ? RED : INK }); fit(doc, canonical(a.answer) ?? a.answer, x + cw - 70, y, 44, 8.5, { align: 'right' });
-          const tx = x + cw - 16, ty = y + 6; doc.lineWidth(1.2);
-          if (a.verdict === 'correct') doc.moveTo(tx, ty).lineTo(tx + 3, ty + 3).lineTo(tx + 9, ty - 4).stroke(BRAND);
-          else if (bad) doc.moveTo(tx, ty - 3.5).lineTo(tx + 7, ty + 3.5).moveTo(tx + 7, ty - 3.5).lineTo(tx, ty + 3.5).stroke(RED);
-          else doc.moveTo(tx, ty).lineTo(tx + 7, ty).stroke(SOFT);
-          doc.moveTo(x, y + rh - 3).lineTo(x + cw, y + rh - 3).lineWidth(0.3).stroke(RULE);
-        });
-        i += slice.length;
-      }
-      if (i < r.answers.length) { head(); y0 = 104; per = Math.floor((A4.h - 90 - y0) / rh); }
-    }
-    if (r.remarks) { doc.font(fontFor(r.remarks)).fontSize(9.5).fillColor(INK).text(`Remarks: ${r.remarks}`, m, A4.h - 78, { width: w - 170, height: 40, ellipsis: true }); }
-    doc.moveTo(A4.w - m - 140, A4.h - 52).lineTo(A4.w - m, A4.h - 52).lineWidth(0.6).stroke(INK); fit(doc, 'Examiner', A4.w - m - 140, A4.h - 48, 140, 8.5, { align: 'center', color: SOFT });
-  }
+  const doc = newDoc({ title: 'Result cards' }), m = 40, w = A4.w - 2 * m, h = 140, step = h + 14;
+  list.forEach((r, i) => {
+    if (i % 5 === 0) doc.addPage(); const y = 32 + (i % 5) * step, side = 150, left = w - side - 34;
+    doc.rect(m, y, w, h).lineWidth(0.8).stroke(INK); doc.rect(m, y, 6, h).fill(BRAND); doc.moveTo(m + w - side, y + 12).lineTo(m + w - side, y + h - 12).lineWidth(0.5).stroke(RULE);
+    fit(doc, org, m + 20, y + 12, left, 9, { color: SOFT }); fit(doc, r.exam, m + 20, y + 25, left, 13, { bold: true }); fit(doc, [r.group, r.date].filter(Boolean).join('  ·  '), m + 20, y + 43, left, 9, { color: SOFT });
+    fit(doc, r.name, m + 20, y + 63, left, 16, { bold: true }); fit(doc, [r.code, ...Object.entries(r.meta).filter(([, v]) => v).map(([k, v]) => (v.startsWith(k) ? v : `${k} ${v}`))].filter(Boolean).join('  ·  '), m + 20, y + 85, left, 9, { color: SOFT });
+    if (r.remarks) doc.font(fontFor(r.remarks)).fontSize(9).fillColor(INK).text(r.remarks, m + 20, y + 103, { width: left, height: 26, ellipsis: true });
+    const c = { align: 'center' as const }, x = m + w - side + 8; fit(doc, 'Marks', x, y + (r.grade ? 16 : 40), side - 16, 9, { ...c, color: SOFT }); fit(doc, `${r.marks} / ${r.max}`, x, y + (r.grade ? 29 : 54), side - 16, 22, { ...c, bold: true });
+    if (r.grade) { fit(doc, 'Grade', x, y + 72, side - 16, 9, { ...c, color: SOFT }); fit(doc, r.grade, x, y + 85, side - 16, 26, { ...c, bold: true, color: BRAND }); }
+  });
   return finish(doc);
 }

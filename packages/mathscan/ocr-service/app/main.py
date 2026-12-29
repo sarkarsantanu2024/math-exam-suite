@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from .answers import read_answers
 from .digits import CnnDigitProvider
 from .page import PageError, decode_image, flatten, read_qr, sharpness
+from .paper import read_paper
 
 TOKEN = os.environ.get("OCR_TOKEN", "")
 MAX_BYTES, MAX_PDF_PAGES = 25 * 1024 * 1024, 200
@@ -66,6 +67,15 @@ def read(file: UploadFile = File(...), regions: str = Form(...), corners: int = 
     """Flat page + answer regions -> one reading per region."""
     flat = decode_image(file.file.read(MAX_BYTES))
     return {"model_version": provider.version, "answers": read_answers(flat, json.loads(regions), provider, corners)}
+
+
+@app.post("/v1/paper", dependencies=[Depends(auth)])
+def paper(file: UploadFile = File(...)):
+    """A printed paper without codes or marks -> the picture upright, and its tables with sums and answers."""
+    t = time.perf_counter()
+    img, tables = read_paper(decode_image(file.file.read(MAX_BYTES)), provider)
+    log.info("paper tables=%d ms=%.0f", len(tables), (time.perf_counter() - t) * 1000)
+    return {"model_version": provider.version, "width": img.shape[1], "height": img.shape[0], "tables": tables, "image": b64jpeg(img, 85)}
 
 
 @app.post("/v1/split", dependencies=[Depends(auth)])

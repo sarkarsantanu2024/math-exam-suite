@@ -32,6 +32,7 @@ export function total(answers: { verdict: Verdict; marks: number }[], maxMarks: 
   const n = (v: Verdict) => answers.filter((a) => a.verdict === v).length;
   // Totals never go below zero, even with negative marking.
   const marks = Math.max(0, Math.round(answers.reduce((t, a) => t + a.marks, 0) * 100) / 100);
+  const read = answers.length - n('marked'); // parts marked by a person say nothing about right and wrong sums
   return { correct: n('correct'), wrong: n('wrong'), blank: n('blank'), unreadable: n('unreadable'), marks, maxMarks,
-    accuracy: answers.length ? Math.round((n('correct') / answers.length) * 10000) / 100 : 0 };
+    accuracy: read ? Math.round((n('correct') / read) * 10000) / 100 : 0 };
 }

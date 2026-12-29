@@ -4,7 +4,7 @@ import { tableCsv, tablePdf, tablesXlsx, type Table } from '@nexvora/print';
 import { learnerPdf } from '../pdf';
 import type { Actor, MathScanHost, Permission } from '../types';
 import { createReports, REPORTS, type ReportKind } from './reports';
-import { ExamIn, GenerateIn, Problem, QuestionIn, type Service } from './service';
+import { BandsIn, ExamIn, GenerateIn, NameIn, PaperIn, Problem, QuestionIn, type Service } from './service';
 
 const uuid = z.uuid();
 const MIME = { pdf: 'application/pdf', csv: 'text/csv; charset=utf-8', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', json: 'application/json' };
@@ -20,7 +20,7 @@ export function createHandler(opts: { host: MathScanHost; svc: Service; basePath
   const sheetName = (t: Table) => `${t.title} ${new Date().toISOString().slice(0, 10)}`;
 
   const routes: [string, string, Permission, (c: Ctx) => Promise<unknown>][] = [
-    ['GET', 'me', 'view', async ({ a }) => ({ name: a.name, tenant: a.tenantId, permissions: a.permissions })],
+    ['GET', 'me', 'view', async ({ a }) => ({ name: a.name, tenant: a.tenantId, permissions: a.permissions, scope: a.scope ?? null })],
     ['GET', 'overview', 'view', async ({ a }) => { kick(a); return svc.overview(a); }],
     ['GET', 'groups', 'view', ({ a }) => host.listGroups(a)],
     ['GET', 'exams', 'view', ({ a }) => svc.exams.list(a)],
@@ -33,7 +33,7 @@ export function createHandler(opts: { host: MathScanHost; svc: Service; basePath
     ['POST', 'exams/:id/import', 'manage', async ({ a, p, req }) => { const f = (await req.formData()).get('file'); if (!(f instanceof File) || f.size > 2e6) throw new Problem(422, 'bad_file', 'Choose a CSV or Excel file up to 2 MB.'); return svc.exams.importQuestions(a, p[0]!, f.name, new Uint8Array(await f.arrayBuffer())); }],
     ['POST', 'exams/:id/publish', 'manage', ({ a, p }) => svc.exams.publish(a, p[0]!)],
     ['POST', 'exams/:id/unpublish', 'manage', ({ a, p }) => svc.exams.unpublish(a, p[0]!)],
-    ['POST', 'exams/:id/key', 'manage', async ({ a, p, body }) => { const b = await body(z.object({ no: z.number().int(), answer: z.string().max(20) })); return svc.exams.correctKey(a, p[0]!, b.no, b.answer); }],
+    ['POST', 'exams/:id/key', 'review', /* a centre can only correct its own papers: the database refuses the others */ async ({ a, p, body }) => { const b = await body(z.object({ no: z.number().int(), answer: z.string().max(20) })); return svc.exams.correctKey(a, p[0]!, b.no, b.answer); }],
     ['GET', 'exams/:id/learners', 'view', ({ a, p }) => svc.exams.learners(a, p[0]!)],
     ['GET', 'exams/:id/sheets.pdf', 'manage', async ({ a, p, url }) => file(await svc.exams.sheets(a, p[0]!, url.searchParams.get('refs')?.split(',') ?? null, z.record(z.string(), z.string()).parse(JSON.parse(url.searchParams.get('where') || '{}')), z.enum(['named', 'separate', 'students', 'plain']).catch('named').parse(url.searchParams.get('style')), z.enum(['a4', 'a3', 'legal', 'letter']).catch('a4').parse(url.searchParams.get('paper'))), 'answer-sheets', 'pdf', true)],
     ['GET', 'exams/:id/results.pdf', 'view', async ({ a, p }) => file(await learnerPdf(a.tenantName, await reports.learnerReports(a, { examId: p[0]! })), 'results', 'pdf', true)],
@@ -41,12 +41,19 @@ export function createHandler(opts: { host: MathScanHost; svc: Service; basePath
     ['POST', 'scans', 'scan', async ({ a, req }) => {
       const form = await req.formData(), student = String(form.get('student') ?? ''), files = form.getAll('file').filter((f): f is File => f instanceof File), ids = form.getAll('clientId').map(String);
       if (!files.length || files.length > 50) throw new Problem(422, 'no_file', 'Choose between 1 and 50 files.');
-      const out = await svc.scans.upload(a, await Promise.all(files.map(async (f, i) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), clientId: /^[\w-]{8,64}$/.test(ids[i] ?? '') ? ids[i]! : randomUUID() }))), { student: /^[\w-]{8,40}$/.test(student) ? student : null, retake: form.get('retake') === '1' });
+      const out = await svc.scans.upload(a, await Promise.all(files.map(async (f, i) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), clientId: /^[\w-]{8,64}$/.test(ids[i] ?? '') ? ids[i]! : randomUUID() }))), { student: /^[\w-]{8,40}$/.test(student) ? student : null, retake: form.get('retake') === '1', batch: uuid.safeParse(form.get('batch')).data ?? null, heldOn: z.iso.date().safeParse(form.get('heldOn')).data ?? null });
       kick(a); return out;
     }],
     ['GET', 'student', 'scan', ({ a, url }) => svc.students.byCode(a, url.searchParams.get('code') ?? '')],
     ['GET', 'students', 'scan', ({ a, url }) => svc.students.search(a, (url.searchParams.get('q') ?? '').slice(0, 80))],
     ['POST', 'students', 'scan', async ({ a, body }) => { const b = await body(z.object({ examId: uuid, ref: z.string().max(80) })); return svc.students.choose(a, b.examId, b.ref); }],
+    ['GET', 'places', 'scan', ({ a }) => svc.papers.places(a)],
+    ['GET', 'pupils', 'scan', ({ a, url }) => svc.papers.find(a, (url.searchParams.get('q') ?? '').slice(0, 80))],
+    ['POST', 'batches/:id', 'scan', async ({ a, p, body }) => svc.papers.name(a, p[0]!, await body(NameIn))],
+    ['GET', 'scans/:id/paper', 'scan', ({ a, p }) => svc.papers.draft(a, p[0]!)],
+    ['POST', 'papers', 'scan', async ({ a, body }) => { const r = await svc.papers.create(a, await body(PaperIn)); kick(a); return r; }],
+    ['PUT', 'papers/:id/grades', 'scan', async ({ a, p, body }) => svc.papers.grades(a, p[0]!, await body(BandsIn))],
+    ['DELETE', 'papers/:id', 'scan', ({ a, p }) => svc.papers.remove(a, p[0]!)],
     ['POST', 'scans/:id/retry', 'scan', async ({ a, p }) => { await svc.scans.retry(a, p[0]!); kick(a); }],
     ['POST', 'scans/:id/assign', 'review', async ({ a, p, body }) => { const b = await body(z.object({ sheetId: uuid, page: z.number().int().min(0) })); await svc.scans.assign(a, p[0]!, b.sheetId, b.page); kick(a); }],
     ['DELETE', 'scans/:id', 'scan', ({ a, p }) => svc.scans.discard(a, p[0]!)],
@@ -62,7 +69,7 @@ export function createHandler(opts: { host: MathScanHost; svc: Service; basePath
     ['GET', 'reports/:id', 'view', async ({ a, p, url }) => {
       const g = (k: string) => url.searchParams.get(k) || null, kind = p[0] as ReportKind | 'workbook';
       const f = { examId: g('exam') ? uuid.parse(g('exam')) : null, q: g('q'), from: g('from') ? z.iso.date().parse(g('from')) : null, to: g('to') ? z.iso.date().parse(g('to')) : null };
-      if (kind === 'workbook') return file(await tablesXlsx(await Promise.all((['results', 'questions', 'pending', 'answers'] as const).map((k) => reports.table(a, k, f)))), 'exam-workbook', 'xlsx');
+      if (kind === 'workbook') return file(await tablesXlsx(await Promise.all((['results', 'centres', 'questions', 'pending', 'answers'] as const).map((k) => reports.table(a, k, f)))), 'exam-workbook', 'xlsx');
       if (!Object.hasOwn(REPORTS, kind)) throw new Problem(404, 'not_found', 'No such report.');
       const t = await reports.table(a, kind, f);
       switch (g('format')) {

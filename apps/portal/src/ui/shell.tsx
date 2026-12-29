@@ -1,6 +1,6 @@
 'use client';
 import { Award, BarChart3, Bell, Building2, ChevronDown, FileText, FlaskConical, Home, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu as MenuIcon, Moon, PencilLine, ScanLine, Settings, UserCog, Users, type LucideIcon } from 'lucide-react';
-import { Sheet } from '@nexvora/ui'; import { can, ROLES, type Action, type Role } from '@suite/core/permissions';
+import { Sheet } from '@nexvora/ui'; import { can, isCentre, ROLES, type Action, type Role } from '@suite/core/permissions';
 import Link from 'next/link'; import { usePathname, useRouter } from 'next/navigation'; import { useEffect, useState } from 'react';
 import { leaveOrg, openChampionship, openOrg, setDemo, signOut } from '@/lib/actions'; import { useAct } from '@/lib/use'; import { Logo } from './logo'; import { Menu } from './menu';
 
@@ -13,12 +13,12 @@ export function Shell(p: ShellProps) {
   const path = usePathname(), router = useRouter(), [drawer, setDrawer] = useState(false), [busy, act] = useAct();
   useEffect(() => { if (!p.superAdmin) document.cookie = `brand=${p.slug}; path=/; max-age=31536000; samesite=lax`; }, [p.slug, p.superAdmin]); // the sign-in page on this device keeps the company's look
   useEffect(() => setDrawer(false), [path]);
-  const items: Item[] = NAV.filter((i) => !i.need || can(p.role, i.need)); const scans = can(p.role, 'marks.enter') && p.modules.some((m) => m.icon === 'scan');
+  const items: Item[] = NAV.filter((i) => !i.need || can(p.role, i.need)); const scans = (can(p.role, 'marks.enter') || isCentre(p.role)) && p.modules.some((m) => m.icon === 'scan');
   items.splice(items.findIndex((i) => i.href === '/students') + 1, 0, ...p.modules.map((m) => ({ ...m, href: scans && m.icon === 'scan' ? `${m.href}/scan` : m.href, at: m.href, icon: ICONS[m.icon] ?? FileText })));
   const on = (h: string) => (h === '/' ? path === '/' : path === h || path.startsWith(h + '/')) ? { 'aria-current': 'page' as const } : {}, at = (i: Item) => on(i.at ?? i.href);
   // Whoever scans gets the camera in the middle of the bar, one tap away; the rest of the pages are behind the menu button.
   const scan = scans ? items.find((i) => i.icon === ScanLine) : undefined, pick = (...h: string[]) => h.map((x) => items.find((i) => i.href === x)).filter((i): i is Item => !!i);
-  const tabs = scan ? [...pick('/', '/marks'), scan, ...(can(p.role, 'setup.manage') ? pick('/centres', '/students') : pick('/results', '/reports'))] : items.slice(0, items.length > 5 ? 4 : 5), rest = scan ? [] : items.slice(tabs.length);
+  const tabs = scan ? [...pick('/', isCentre(p.role) ? '/students' : '/marks'), scan, ...(can(p.role, 'setup.manage') ? pick('/centres', '/students') : pick('/results', '/reports'))] : items.slice(0, items.length > 5 ? 4 : 5), rest = scan ? [] : items.slice(tabs.length);
   const theme = () => { const dark = getComputedStyle(document.documentElement).colorScheme === 'dark', t = dark ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.theme = t; };
   const out = async () => { await act(signOut); router.push('/login'); router.refresh(); };
   /** Desk: icons only and back, remembered on this device. Phone: the menu comes up from the bottom. */

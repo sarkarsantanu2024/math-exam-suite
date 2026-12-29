@@ -15,7 +15,7 @@ const MAP: Record<Role, ReadonlySet<Action>> = {
   zone_coordinator: new Set([...VIEW, 'students.approve']),
   centre_admin: new Set([...VIEW, 'documents.print']),
   centre_staff: new Set(['students.view', 'results.view']),
-  examiner: new Set([...VIEW, 'marks.enter', 'marks.import', 'ranking.run']),
+  examiner: new Set([...VIEW, 'marks.enter', 'marks.import', 'ranking.run', 'grades.manage']),
   viewer: new Set(VIEW),
 };
 // Centres and their staff only look: own students, results, positions and reports.
