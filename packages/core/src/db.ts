@@ -11,8 +11,9 @@ export { Prisma };
 /** A message that is safe to show to the user. */
 export class AppError extends Error { constructor(message: string, public status = 422) { super(message); } }
 
-const g = globalThis as unknown as { __pool?: pg.Pool; __prisma?: PrismaClient };
+const g = globalThis as unknown as { __pool?: pg.Pool; __prisma?: PrismaClient; __made?: unknown };
 export const pool = (g.__pool ??= new pg.Pool({ connectionString: process.env.DATABASE_URL, max: Number(process.env.DB_POOL ?? 10) }));
+if (g.__made !== PrismaClient) { g.__prisma = undefined; g.__made = PrismaClient; } // the fields changed while the dev server was running: an old client would refuse the new ones
 export const prisma = (g.__prisma ??= new PrismaClient({ adapter: new PrismaPg(pool as any) }));
 
 /** All tenant data goes through here: one transaction, pinned to the caller's organisation, role and scope. */
