@@ -11,7 +11,7 @@ const readable = (c: string, bg: string, to: string) => { let out = c; for (let 
 
 export type Tone = { brand: string; on: string; soft: string };
 export function themeOf(color: string): { light: Tone; dark: Tone } {
-  const c = isHex(color) ? color.toLowerCase() : DEFAULT_COLOR, soft = mix(c, '#ffffff', 0.88), deep = mix(c, '#18201c', 0.78);
+  const c = isHex(color) ? color.toLowerCase() : DEFAULT_COLOR, soft = mix(c, '#ffffff', 0.88), deep = mix(c, '#172130', 0.78);
   return { light: { brand: readable(c, soft, '#000000'), on: '#ffffff', soft }, dark: { brand: readable(c, deep, '#ffffff'), on: '#0b1411', soft: deep } };
 }
 /** CSS that recolours the app. Empty for the default colour, whose palette is in styles.css. */

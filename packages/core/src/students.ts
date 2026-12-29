@@ -3,12 +3,12 @@ import { AppError, audit, db, need, Prisma, type Ctx, type Tx } from './db';
 import { ADMINS, notify } from './notify';
 import { isCentre } from './permissions';
 
-export type Filters = { championship: string; q?: string; zone?: string; shift?: string; level?: string; centre?: string; status?: string };
+export type Filters = { championship: string; q?: string; zone?: string; shift?: string; level?: string; centre?: string; status?: string; /** '1', '2' ... or 'none' for marked students outside every grade range */ position?: string };
 /** Shared WHERE for every student list and report, so screens and exports always agree. Aliases: g, t, c. */
 export const where = (f: Filters) => Prisma.sql`g.championship_id = ${f.championship}::uuid and g.deleted_at is null
   and (${f.shift || null}::uuid is null or g.shift_id = ${f.shift || null}::uuid) and (${f.level || null}::uuid is null or g.level_id = ${f.level || null}::uuid)
   and (${f.centre || null}::uuid is null or g.centre_id = ${f.centre || null}::uuid) and (${f.zone || null}::uuid is null or c.zone_id = ${f.zone || null}::uuid)
-  and (${f.status || null}::text is null or g.status = ${f.status || null}) and (${f.q || null}::text is null or t.name ilike '%' || ${f.q || null} || '%' or g.roll_no ilike '%' || ${f.q || null} || '%')`;
+  and (${f.status || null}::text is null or g.status = ${f.status || null}) and (${f.position || null}::text is null or case when ${f.position || null}::text = 'none' then s.id is not null and s.position is null else s.position::text = ${f.position || null}::text end) and (${f.q || null}::text is null or t.name ilike '%' || ${f.q || null} || '%' or g.roll_no ilike '%' || ${f.q || null} || '%')`;
 export const FROM = Prisma.sql`registrations g join students t on t.id = g.student_id join centres c on c.id = g.centre_id join zones z on z.id = c.zone_id join levels l on l.id = g.level_id join shifts h on h.id = g.shift_id left join results s on s.registration_id = g.id and s.deleted_at is null`;
 
 export type StudentRow = { id: string; student_id: string; roll_no: string; name: string; dob: string | null; guardian_name: string | null; guardian_phone: string | null; consent: boolean; status: string; centre_id: string; centre_code: string; centre: string; zone: string; level_id: string; level: string; shift_id: string; shift: string; result_id: string | null; marks: number | null; original_marks: number | null; adjust_reason: string | null; max_marks: number; position: number | null; position_source: string | null; override_reason: string | null; source: string | null; published: boolean };
@@ -17,6 +17,12 @@ export const COLS = Prisma.sql`g.id, t.id as student_id, g.roll_no, t.name, to_c
 export async function listStudents(ctx: Ctx, f: Filters, page = 1, size = 50, order: 'roll' | 'marks' = 'roll') { need(ctx, 'students.view');
   return db(ctx, async (tx) => ({ total: (await tx.$queryRaw<{ n: number }[]>`select count(*)::int as n from ${FROM} where ${where(f)}`)[0]!.n,
     rows: await tx.$queryRaw<StudentRow[]>`select ${COLS} from ${FROM} where ${where(f)} order by ${order === 'marks' ? Prisma.sql`l.sort_order, s.position nulls last, s.marks desc nulls last, g.roll_no` : Prisma.sql`g.roll_no`} limit ${size} offset ${(page - 1) * size}` })); }
+
+/** How far the marks are and how many students hold each position, for the filter on screen. */
+export const resultSummary = (ctx: Ctx, f: Filters) => { need(ctx, 'results.view'); const all = where({ ...f, position: undefined }); return db(ctx, async (tx) => ({
+  ...(await tx.$queryRaw<{ registered: number; marked: number; published: number; none: number; low: number | null; high: number | null; average: number | null }[]>`select count(*)::int as registered, count(s.id)::int as marked, count(s.published_at)::int as published, count(*) filter (where s.id is not null and s.position is null)::int as none, min(s.marks)::float as low, max(s.marks)::float as high, round(avg(s.marks), 1)::float as average from ${FROM} where ${all}`)[0]!,
+  positions: await tx.$queryRaw<{ position: number; n: number }[]>`select s.position, count(*)::int as n from ${FROM} where ${all} and s.position is not null group by 1 order by 1` })); };
+export type ResultSummary = Awaited<ReturnType<typeof resultSummary>>;
 
 const StudentIn = z.object({ name: z.string().trim().min(2, 'Enter the name').max(100), roll_no: z.string().trim().max(20).optional(), dob: z.union([z.iso.date(), z.literal('')]).optional().transform((v) => (v ? new Date(v) : null)), guardian_name: z.string().trim().max(100).optional().transform((v) => v || null), guardian_phone: z.string().trim().max(20).optional().transform((v) => v || null), consent: z.coerce.boolean().default(false), centre_id: z.uuid('Choose a centre'), level_id: z.uuid('Choose a level'), shift_id: z.uuid('Choose a shift') });
 

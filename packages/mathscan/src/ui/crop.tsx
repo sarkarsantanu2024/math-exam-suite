@@ -5,5 +5,5 @@ const W = 1640, H = 2320, PAD = 70;
 export function Crop({ page, region, note }: { page: string; region: Region; note?: string }) {
   const { api } = useApp(), xs = region.cells.map((c) => c.x), last = region.cells.at(-1)!, cell = region.cells[0]!;
   const x = PAD + Math.min(...xs) * (W - 2 * PAD) - 60, w = (last.x + last.w - Math.min(...xs)) * (W - 2 * PAD) + 120, y = PAD + cell.y * (H - 2 * PAD) - 34, h = cell.h * (H - 2 * PAD) + 68;
-  return <div className="ms-crop" style={{ aspectRatio: `${w} / ${h}` }}><img src={`${api}/scans/${page}/image`} alt={note ?? 'Handwritten answer'} style={{ width: `${(W / w) * 100}%`, left: `${(-x / w) * 100}%`, top: `${(-y / h) * 100}%` }} /></div>;
+  return <div className="ms-crop" style={{ aspectRatio: `${w} / ${h}`, '--r': w / h } as React.CSSProperties}><img src={`${api}/scans/${page}/image`} alt={note ?? 'Handwritten answer'} style={{ width: `${(W / w) * 100}%`, left: `${(-x / w) * 100}%`, top: `${(-y / h) * 100}%` }} /></div>;
 }

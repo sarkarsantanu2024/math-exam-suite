@@ -1,3 +1,4 @@
-import { ROLES } from '@suite/core/permissions'; import { page } from '@/lib/session'; import { Account } from './view';
+import { myPlace } from '@suite/core'; import { showUsername } from '@suite/core/username'; import { ROLES } from '@suite/core/permissions'; import { page } from '@/lib/session'; import { Account } from './view';
 export const metadata = { title: 'My account' };
-export default async function Page() { const { user, ctx } = await page(); return <Account name={user.name} login={user.username ?? user.phone ?? ''} email={user.email ?? ''} role={ctx.super ? 'Super admin' : ROLES[ctx.role]} superAdmin={user.super} />; }
+export default async function Page() { const { user, ctx } = await page(); const at = await myPlace(ctx), facts: [string, string | null][] = [['Username', user.super ? user.username : showUsername(user.username, ctx.role)], ['Phone', user.phone], ['Name', user.name], ['Role', user.super ? 'Super admin' : ROLES[ctx.role]], [ctx.role === 'owner' ? 'Company' : 'Organiser', ctx.org.name], ['Organiser code', ctx.role === 'owner' || ctx.role === 'admin' ? ctx.org.slug : null], ['Centre', at.centre && `${at.centre.code} ${at.centre.name}`], ['Zone', at.zone], ['Email', user.email]];
+  return <Account name={user.name} facts={facts.filter((f): f is [string, string] => !!f[1])} email={user.email ?? ''} superAdmin={user.super} />; }

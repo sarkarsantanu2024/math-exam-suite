@@ -47,7 +47,7 @@ export const saveCentre = async (id: string | null, f: FormData) => run((c) => c
 
 // ---- logins ----
 export const createLogin = async (f: FormData) => run((c) => core.createLogin(c, obj(f)));
-export const createCentreLogins = async () => run((c) => core.createCentreLogins(c));
+export const createCentreLogins = async (o: { prefix: string; pins: 'keep' | 'missing' | 'all' }) => run((c) => core.createCentreLogins(c, o));
 export const updateLogin = async (id: string, f: FormData) => run((c) => core.updateLogin(c, id, obj(f)));
 export const resetPin = async (id: string) => run((c) => core.resetPin(c, id));
 export const removeLogin = async (id: string) => run((c) => core.removeLogin(c, id));
@@ -57,6 +57,7 @@ export const saveStudent = async (ch: string, id: string | null, f: FormData) =>
 export const setStatus = async (ids: string[], s: 'approved' | 'pending') => run((c) => core.setStatus(c, ids, s));
 export const archiveStudent = async (id: string) => run((c) => core.archiveStudent(c, id));
 export const uploadImport = async (ch: string, kind: core.Kind, f: FormData) => run(async (c) => { const file = f.get('file'); if (!(file instanceof File) || !file.size) throw new core.AppError('Choose a file.'); return core.previewImport(c, ch, kind, file.name, new Uint8Array(await file.arrayBuffer())); });
+export const importCentres = async (o: { zone?: string; update?: boolean; save?: boolean }, f: FormData) => run(async (c) => { const file = f.get('file'); if (!(file instanceof File) || !file.size) throw new core.AppError('Choose a file.'); return core.importCentres(c, file.name, new Uint8Array(await file.arrayBuffer()), o); });
 export const commitImport = async (id: string) => run((c) => core.commitImport(c, id));
 export const rollbackImport = async (id: string) => run((c) => core.rollbackImport(c, id));
 

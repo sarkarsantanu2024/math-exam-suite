@@ -97,6 +97,14 @@ model organisation_logos {
   updated_at DateTime @default(now()) @updatedAt @db.Timestamptz
 }
 
+/// Encrypted PINs of centre logins, see src/pins.ts
+model centre_pins {
+  user_id    String   @id
+  org_id     String   @db.Uuid
+  data       String?
+  updated_at DateTime @default(now()) @db.Timestamptz
+}
+
 model memberships {
   id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   org_id     String    @db.Uuid

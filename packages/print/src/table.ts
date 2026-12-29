@@ -24,15 +24,17 @@ export async function tablesXlsx(tables: Table[]): Promise<Uint8Array> {
   return new Uint8Array(await wb.xlsx.writeBuffer());
 }
 
-/** Reads CSV or XLSX into rows of text. Dates come out as YYYY-MM-DD. */
+/** Text as Excel and older programs save it: UTF-8, UTF-16 ("Unicode text") or Windows-1252. */
+function decode(d: Uint8Array) { if ((d[0] === 0xff && d[1] === 0xfe) || (d[0] === 0xfe && d[1] === 0xff)) return new TextDecoder(d[0] === 0xff ? 'utf-16le' : 'utf-16be').decode(d); try { return new TextDecoder('utf-8', { fatal: true }).decode(d); } catch { return new TextDecoder('windows-1252').decode(d); } }
+/** Reads XLSX, or text with commas, semicolons or tabs (.csv, .tsv, .txt), into rows of text. Dates come out as YYYY-MM-DD. */
 export async function readSheet(filename: string, data: Uint8Array, maxCols = 20): Promise<string[][]> {
-  if (/\.csv$/i.test(filename)) {
-    const s = new TextDecoder().decode(data).replace(/^\ufeff/, ''), rows: string[][] = []; let row: string[] = [], cell = '', quoted = false;
+  if (/\.(csv|tsv|txt)$/i.test(filename)) {
+    const s = decode(data).replace(/^\ufeff/, ''), first = s.slice(0, s.search(/[\r\n]|$/)).replace(/"[^"]*"/g, ''), sep = ['\t', ';', ','].reduce((a, b) => (first.split(b).length > first.split(a).length ? b : a), ','), rows: string[][] = []; let row: string[] = [], cell = '', quoted = false;
     for (let i = 0; i < s.length; i++) {
       const c = s[i]!;
       if (quoted) { if (c === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else quoted = false; } else cell += c; }
       else if (c === '"' && !cell) quoted = true;
-      else if (c === ',') { row.push(cell.trim()); cell = ''; }
+      else if (c === sep) { row.push(cell.trim()); cell = ''; }
       else if (c === '\n') { row.push(cell.trim()); rows.push(row); row = []; cell = ''; }
       else if (c !== '\r') cell += c;
     }

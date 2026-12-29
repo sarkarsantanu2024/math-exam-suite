@@ -1,7 +1,7 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Permission } from '../types';
-export type App = { api: string; base: string; path: string[]; go: (to: string) => void; may: (p: Permission) => boolean };
+export type App = { api: string; base: string; path: string[]; camera: boolean; go: (to: string) => void; may: (p: Permission) => boolean };
 export const AppCtx = createContext<App>(null as never);
 export const useApp = () => useContext(AppCtx);
 export async function call<T = any>(url: string, method = 'GET', body?: unknown): Promise<T> {
