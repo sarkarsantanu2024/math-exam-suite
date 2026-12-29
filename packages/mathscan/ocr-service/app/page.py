@@ -44,11 +44,29 @@ def _markers(gray: np.ndarray) -> dict[int, np.ndarray]:
     return found
 
 
-def flatten(img: np.ndarray) -> np.ndarray:
+# Where the marks and the QR code are printed, in flat pixels (points in layout.ts and pdf.ts: MARK 26, QR 74 at y 26, 14 left of the mark).
+_KX, _KY = WIDTH / (595.28 - 74), HEIGHT / (841.89 - 74)
+_HALF = np.array([[-13 * _KX, -13 * _KY], [13 * _KX, -13 * _KY], [13 * _KX, 13 * _KY], [-13 * _KX, 13 * _KY]], np.float32)
+_QX, _QY = 595.28 - 24 - 26 - 14 - 74 - 37, 26 - 37
+QR_BOX = np.array([[_QX * _KX, _QY * _KY], [(_QX + 74) * _KX, _QY * _KY], [(_QX + 74) * _KX, (_QY + 74) * _KY], [_QX * _KX, (_QY + 74) * _KY]], np.float32) + PAD
+
+
+def _qr_corners(img: np.ndarray) -> np.ndarray | None:
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    for r in zxingcpp.read_barcodes(gray, formats=zxingcpp.BarcodeFormat.QRCode):
+        if r.text.startswith("MS1:"):
+            p = r.position
+            return np.array([[c.x, c.y] for c in (p.top_left, p.top_right, p.bottom_right, p.bottom_left)], np.float32)
+    return None
+
+
+def flatten(img: np.ndarray) -> tuple[np.ndarray, int]:
+    """The flat page and how many corner marks were seen. Two or three are enough (staple, torn or stitched edge):
+    every mark gives four points. What lies outside the picture is black, so it can never pass for an empty box."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     found = _markers(gray)
-    if len(found) < 4:
-        raise PageError("corners_missing", f"Only {len(found)} of 4 corner markers are visible. Capture the whole sheet, flat and in focus.")
+    if len(found) < 2:
+        raise PageError("corners_missing", f"Only {len(found)} of 4 corner marks can be seen. At least two are needed. Capture the whole sheet, flat and in focus.")
 
     def centre(q):  # intersection of diagonals: exact under perspective, unlike the mean
         (x1, y1), (x3, y3), (x2, y2), (x4, y4) = q[0], q[2], q[1], q[3]
@@ -56,13 +74,30 @@ def flatten(img: np.ndarray) -> np.ndarray:
         a, b = x1 * y3 - y1 * x3, x2 * y4 - y2 * x4
         return [(a * (x2 - x4) - (x1 - x3) * b) / d, (a * (y2 - y4) - (y1 - y3) * b) / d]
 
-    src = np.array([centre(found[i].astype(np.float64)) for i in range(4)], np.float32)
-    if not cv2.isContourConvex(src.astype(np.int32)):
-        raise PageError("corners_invalid", "Corner markers are not in a valid position. Scan one sheet at a time.")
-    if min(np.linalg.norm(src[1] - src[0]), np.linalg.norm(src[2] - src[3])) < 500:
+    if len(found) == 4:
+        matrix = cv2.getPerspectiveTransform(np.array([centre(found[i].astype(np.float64)) for i in range(4)], np.float32), CORNERS)
+    else:
+        src = [found[i] for i in found]
+        dst = [CORNERS[i] + _HALF for i in found]
+        qr = _qr_corners(img)
+        if qr is not None:
+            src.append(qr)
+            dst.append(QR_BOX)
+        elif len(found) == 2:
+            raise PageError("corners_missing", "Only 2 of 4 corner marks can be seen and the QR code is not clear. Capture the whole sheet, flat and in focus.")
+        matrix, _ = cv2.findHomography(np.concatenate(src), np.concatenate(dst), 0)
+        if matrix is None:
+            raise PageError("corners_invalid", "Corner marks are not in a valid position. Scan one sheet at a time.")
+    try:
+        page = cv2.perspectiveTransform(CORNERS[None], np.linalg.inv(matrix))[0]
+    except np.linalg.LinAlgError:
+        raise PageError("corners_invalid", "Corner marks are not in a valid position. Scan one sheet at a time.")
+    if not np.isfinite(page).all() or np.abs(page).max() > 20000 or not cv2.isContourConvex(page.astype(np.int32)):
+        raise PageError("corners_invalid", "Corner marks are not in a valid position. Scan one sheet at a time.")
+    if min(np.linalg.norm(page[1] - page[0]), np.linalg.norm(page[2] - page[3])) < 500:
         raise PageError("too_small", "The sheet is too small in the picture. Move closer.")
-    matrix = cv2.getPerspectiveTransform(src, CORNERS)
-    return cv2.warpPerspective(img, matrix, (WIDTH + 2 * PAD, HEIGHT + 2 * PAD), flags=cv2.INTER_AREA, borderValue=(255, 255, 255))
+    fill = (255, 255, 255) if len(found) == 4 else (0, 0, 0)
+    return cv2.warpPerspective(img, matrix, (WIDTH + 2 * PAD, HEIGHT + 2 * PAD), flags=cv2.INTER_AREA, borderValue=fill), len(found)
 
 
 def read_qr(flat: np.ndarray, original: np.ndarray) -> str | None:

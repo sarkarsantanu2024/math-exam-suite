@@ -1,7 +1,7 @@
 import type { Table } from '@nexvora/print';
 import type { Actor } from '../types';
 import type { LearnerReport } from '../pdf';
-import { Problem, type Service } from './service';
+import { HIDE, Problem, type Service } from './service';
 
 export const REPORTS = { results: 'Student results', questions: 'Question analysis', answers: 'Answer detail', pending: 'Waiting for checking' } as const;
 export type ReportKind = keyof typeof REPORTS;
@@ -9,10 +9,10 @@ export type Filters = { examId: string | null; q: string | null; from: string | 
 const day = (d: Date | string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 
 export function createReports(svc: Service) {
-  const where = `($1::uuid is null or e.id=$1) and ($2::text is null or s.learner_name ilike '%'||$2||'%' or s.learner_code ilike '%'||$2||'%')`;
+  const where = `${HIDE} and ($1::uuid is null or e.id=$1) and ($2::text is null or s.learner_name ilike '%'||$2||'%' or s.learner_code ilike '%'||$2||'%')`;
   const dated = `and ($3::date is null or (r.finalized_at at time zone 'Asia/Kolkata') >= $3::date) and ($4::date is null or (r.finalized_at at time zone 'Asia/Kolkata') < $4::date + 1)`;
   async function table(a: Actor, kind: ReportKind, f: Filters): Promise<Table> {
-    return svc.run(a, async (tx) => {
+    return svc.view(a, async (tx) => {
       const exam = f.examId ? (await tx.one('select title, group_name from mathscan.exams where id=$1', [f.examId])) : null;
       if (f.examId && !exam) throw new Problem(404, 'not_found', 'Exam was not found.');
       const subtitle = [exam ? `${exam.title}, ${exam.group_name}` : 'All exams', f.q && `matching "${f.q}"`, f.from && `from ${day(f.from)}`, f.to && `to ${day(f.to)}`, `printed ${day(new Date())}`].filter(Boolean).join('  ·  ');

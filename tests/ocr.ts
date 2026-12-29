@@ -14,3 +14,7 @@ export function fill(pdf: Uint8Array, regions: Region[], pages: { index: number;
   execFileSync(py, [`${dir}/tests/fill_sheets.py`], { input: JSON.stringify({ pdf: `${out}/in.pdf`, out, regions, pages, mode, seed }) });
   return pages.map((p) => new Uint8Array(readFileSync(`${out}/${p.index}.jpg`)));
 }
+/** The same photo with the phone turned: 1 = a quarter turn clockwise, 3 = the other way. */
+export const turn = (jpg: Uint8Array, quarters: number) => new Uint8Array(execFileSync(py, ['-c', `import sys,cv2,numpy as np; a=np.rot90(cv2.imdecode(np.frombuffer(sys.stdin.buffer.read(),np.uint8),1),-${quarters}); sys.stdout.buffer.write(cv2.imencode('.jpg',a)[1].tobytes())`], { input: jpg, maxBuffer: 5e7 }));
+/** Paints over parts of a picture, as a staple, a cut or a binding would hide them. Each box: x, y, width, height as shares of the picture. */
+export const hide = (jpg: Uint8Array, boxes: number[][]) => new Uint8Array(execFileSync(py, ['-c', `import sys,json,cv2,numpy as np; a=cv2.imdecode(np.frombuffer(sys.stdin.buffer.read(),np.uint8),1); H,W=a.shape[:2]\nfor x,y,w,h in json.loads(sys.argv[1]): a[int(y*H):int((y+h)*H),int(x*W):int((x+w)*W)]=(96,120,140)\nsys.stdout.buffer.write(cv2.imencode('.jpg',a)[1].tobytes())`, JSON.stringify(boxes)], { input: jpg, maxBuffer: 5e7 }));

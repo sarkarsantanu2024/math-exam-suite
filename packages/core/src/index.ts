@@ -8,6 +8,7 @@ export * from './setup';
 export * from './brand';
 export { addStudent, archiveStudent, listStudents, resultSummary, setStatus, updateStudent, formatRoll, type Filters, type ResultSummary, type StudentRow } from './students';
 export * from './marks';
+export * from './demo';
 export * from './imports';
 export * from './centre-import';
 export { report, logExport, dashboard, REPORTS, type ReportKind } from './reports';

@@ -55,17 +55,17 @@ def locate(file: UploadFile = File(...)):
     """Photo -> flat page image + QR text (null when the QR cannot be read)."""
     t = time.perf_counter()
     img = decode_image(file.file.read(MAX_BYTES))
-    flat = flatten(img)
+    flat, corners = flatten(img)
     qr = read_qr(flat, img)
     log.info("locate qr=%s ms=%.0f", bool(qr), (time.perf_counter() - t) * 1000)
-    return {"qr": qr, "sharpness": round(sharpness(flat), 1), "image": b64jpeg(flat, 90)}
+    return {"qr": qr, "corners": corners, "sharpness": round(sharpness(flat), 1), "image": b64jpeg(flat, 90)}
 
 
 @app.post("/v1/read", dependencies=[Depends(auth)])
-def read(file: UploadFile = File(...), regions: str = Form(...)):
+def read(file: UploadFile = File(...), regions: str = Form(...), corners: int = Form(4)):
     """Flat page + answer regions -> one reading per region."""
     flat = decode_image(file.file.read(MAX_BYTES))
-    return {"model_version": provider.version, "answers": read_answers(flat, json.loads(regions), provider)}
+    return {"model_version": provider.version, "answers": read_answers(flat, json.loads(regions), provider, corners)}
 
 
 @app.post("/v1/split", dependencies=[Depends(auth)])

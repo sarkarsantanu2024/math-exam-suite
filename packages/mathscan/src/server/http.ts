@@ -35,15 +35,18 @@ export function createHandler(opts: { host: MathScanHost; svc: Service; basePath
     ['POST', 'exams/:id/unpublish', 'manage', ({ a, p }) => svc.exams.unpublish(a, p[0]!)],
     ['POST', 'exams/:id/key', 'manage', async ({ a, p, body }) => { const b = await body(z.object({ no: z.number().int(), answer: z.string().max(20) })); return svc.exams.correctKey(a, p[0]!, b.no, b.answer); }],
     ['GET', 'exams/:id/learners', 'view', ({ a, p }) => svc.exams.learners(a, p[0]!)],
-    ['GET', 'exams/:id/sheets.pdf', 'manage', async ({ a, p, url }) => file(await svc.exams.sheets(a, p[0]!, url.searchParams.get('refs')?.split(',') ?? null, z.record(z.string(), z.string()).parse(JSON.parse(url.searchParams.get('where') || '{}'))), 'answer-sheets', 'pdf', true)],
+    ['GET', 'exams/:id/sheets.pdf', 'manage', async ({ a, p, url }) => file(await svc.exams.sheets(a, p[0]!, url.searchParams.get('refs')?.split(',') ?? null, z.record(z.string(), z.string()).parse(JSON.parse(url.searchParams.get('where') || '{}')), z.enum(['named', 'separate', 'students', 'plain']).catch('named').parse(url.searchParams.get('style')), z.enum(['a4', 'a3', 'legal', 'letter']).catch('a4').parse(url.searchParams.get('paper'))), 'answer-sheets', 'pdf', true)],
     ['GET', 'exams/:id/results.pdf', 'view', async ({ a, p }) => file(await learnerPdf(a.tenantName, await reports.learnerReports(a, { examId: p[0]! })), 'results', 'pdf', true)],
     ['GET', 'scans', 'view', async ({ a }) => { const r = await svc.scans.list(a); if (r.counts.working) kick(a); return r; }],
     ['POST', 'scans', 'scan', async ({ a, req }) => {
-      const form = await req.formData(), files = form.getAll('file').filter((f): f is File => f instanceof File), ids = form.getAll('clientId').map(String);
+      const form = await req.formData(), student = String(form.get('student') ?? ''), files = form.getAll('file').filter((f): f is File => f instanceof File), ids = form.getAll('clientId').map(String);
       if (!files.length || files.length > 50) throw new Problem(422, 'no_file', 'Choose between 1 and 50 files.');
-      const out = await svc.scans.upload(a, await Promise.all(files.map(async (f, i) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), clientId: /^[\w-]{8,64}$/.test(ids[i] ?? '') ? ids[i]! : randomUUID() }))));
+      const out = await svc.scans.upload(a, await Promise.all(files.map(async (f, i) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), clientId: /^[\w-]{8,64}$/.test(ids[i] ?? '') ? ids[i]! : randomUUID() }))), { student: /^[\w-]{8,40}$/.test(student) ? student : null, retake: form.get('retake') === '1' });
       kick(a); return out;
     }],
+    ['GET', 'student', 'scan', ({ a, url }) => svc.students.byCode(a, url.searchParams.get('code') ?? '')],
+    ['GET', 'students', 'scan', ({ a, url }) => svc.students.search(a, (url.searchParams.get('q') ?? '').slice(0, 80))],
+    ['POST', 'students', 'scan', async ({ a, body }) => { const b = await body(z.object({ examId: uuid, ref: z.string().max(80) })); return svc.students.choose(a, b.examId, b.ref); }],
     ['POST', 'scans/:id/retry', 'scan', async ({ a, p }) => { await svc.scans.retry(a, p[0]!); kick(a); }],
     ['POST', 'scans/:id/assign', 'review', async ({ a, p, body }) => { const b = await body(z.object({ sheetId: uuid, page: z.number().int().min(0) })); await svc.scans.assign(a, p[0]!, b.sheetId, b.page); kick(a); }],
     ['DELETE', 'scans/:id', 'scan', ({ a, p }) => svc.scans.discard(a, p[0]!)],

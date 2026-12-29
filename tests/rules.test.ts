@@ -1,5 +1,5 @@
 import { centrePrefix, centreUsername, madeForCentre, showUsername } from '../packages/core/src/username';
-import { canonical, classify, evaluate, fitsBoxes, generate, parseQr, place, qrText, total, DEFAULT_SETTINGS } from '@nexvora/mathscan';
+import { canonical, classify, evaluate, fitsBoxes, generate, parseCode, place, qrPlain, qrStudent, qrText, total, DEFAULT_SETTINGS } from '@nexvora/mathscan';
 import { can, checkBands, checkMarks, checkStudent, formatRoll, levelKey, parseDob, positionFor, ROLES } from '@suite/core';
 import { describe, expect, it } from 'vitest';
 
@@ -19,7 +19,7 @@ describe('papers', () => {
       const qs = generate({ type: 'add_sub', count: 130, digits: 3, digits2: 1, rows: 8, marks: 1, seed: 1 }), { layout } = place(qs, { ...DEFAULT_SETTINGS, format, digits, decimals, negative }); expect(layout.regions.length).toBe(130);
       const boxes = layout.regions.flatMap((r) => r.cells.map((c) => ({ ...c, page: r.page }))); for (const b of boxes) { expect(b.x).toBeGreaterThan(0); expect(b.y).toBeGreaterThan(0.1); expect(b.x + b.w).toBeLessThan(1); expect(b.y + b.h).toBeLessThan(1); }
       for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < Math.min(boxes.length, i + 60); j++) { const a = boxes[i]!, b = boxes[j]!; if (a.page === b.page) expect(a.x + a.w <= b.x + 1e-6 || b.x + b.w <= a.x + 1e-6 || a.y + a.h <= b.y + 1e-6 || b.y + b.h <= a.y + 1e-6).toBe(true); } } });
-  it('reads back its own QR text only', () => { expect(parseQr(qrText('abcDEF12-_9x', 2))).toEqual({ token: 'abcDEF12-_9x', page: 2 }); expect(parseQr('https://x')).toBeNull(); expect(parseQr(null)).toBeNull(); });
+  it('reads back its own QR text only', () => { expect(parseCode(qrText('abcDEF12-_9x', 2))).toEqual({ kind: 'named', token: 'abcDEF12-_9x', page: 2 }); expect(parseCode(qrPlain('abcDEF12-_9x', 0))).toEqual({ kind: 'plain', token: 'abcDEF12-_9x', page: 0 }); expect(parseCode(qrStudent('abcDEF12-_9x', 'G|7', 'রিয়া Sen: A|B'))).toEqual({ kind: 'student', token: 'abcDEF12-_9x', code: 'G 7', name: 'রিয়া Sen: A|B' }); for (const x of ['https://x', 'MS1:S:abcDEF12|G', 'MS1:Y:abcDEF12:1', '', null]) expect(parseCode(x)).toBeNull(); });
 });
 describe('grade tables', () => {
   const l45 = [[1, 128, 130], [2, 123, 127], [3, 118, 122], [4, 111, 117], [5, 101, 109]].map(([position, min, max]) => ({ position: position!, min: min!, max: max! }));

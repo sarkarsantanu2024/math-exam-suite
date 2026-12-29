@@ -47,7 +47,7 @@ export function httpOcr(url: string, token: string, timeoutMs = 60_000): OcrProv
       catch { return { ok: false, detail: 'not reachable' }; }
     },
     async split(pdf, page) { const j = await call('/v1/split', pdf, { page: String(page) }); return { pages: j.pages, image: img(j.image) }; },
-    async locate(image) { const j = await call('/v1/locate', image); return { qr: j.qr, sharpness: j.sharpness, image: img(j.image) }; },
-    async read(flat, regions: Region[]) { return (await call('/v1/read', flat, { regions: JSON.stringify(regions) })).answers as Reading[]; },
+    async locate(image) { const j = await call('/v1/locate', image); return { qr: j.qr, sharpness: j.sharpness, corners: j.corners ?? 4, image: img(j.image) }; },
+    async read(flat, regions: Region[], corners = 4) { return (await call('/v1/read', flat, { regions: JSON.stringify(regions), corners: String(corners) })).answers as Reading[]; },
   };
 }

@@ -1,19 +1,20 @@
 import { createMathScan, databaseStorage, diskStorage, httpOcr, type Actor, type MathScanHost } from '@nexvora/mathscan';
 import { mathscanPermissions } from './permissions';
-import { ADMINS, AppError, audit, db, notify, pool, recompute, writeMarks, type Ctx } from '@suite/core';
+import { ADMINS, AppError, audit, db, demoLevels, notify, pool, recompute, writeMarks, type Ctx } from '@suite/core';
 
 // The only place that knows both products. Remove this package and the portal has no trace of MathScan.
 export const MATHSCAN_PATH = '/mathscan', MATHSCAN_API = '/api/mathscan';
-const ref = (examId: string) => `mathscan:${examId}`, ctxOf = (a: Actor) => a.host as Ctx;
+const ref = (examId: string) => `mathscan:${examId}`, ctxOf = (a: Actor) => a.host as Ctx, anyOf = (a: Actor): Ctx => ({ ...ctxOf(a), demo: 'on' }); // work on a demo sheet goes on even if someone hides demo data meanwhile
 
 export function portalHost(getCtx: (req: Request) => Promise<Ctx | null>): MathScanHost {
   return {
     async authenticate(req) { const c = await getCtx(req); return c && { tenantId: c.org.id, tenantName: c.org.name, userId: c.userId, name: c.userName, permissions: mathscanPermissions(c.role), host: c }; },
     listGroups: (a) => db(ctxOf(a), async (tx) => (await tx.levels.findMany({ where: { championship: { status: 'active', deleted_at: null } }, include: { championship: true }, orderBy: [{ championship: { year: 'desc' } }, { sort_order: 'asc' }] })).map((l) => ({ ref: l.id, name: `${l.code}, ${l.championship.name} ${l.championship.year}`, maxMarks: Number(l.max_marks) }))),
-    listLearners: (a, groupRef) => db(ctxOf(a), async (tx) => (await tx.registrations.findMany({ where: { level_id: groupRef, deleted_at: null, status: 'approved' }, include: { student: true, centre: { include: { zone: true } }, shift: true }, orderBy: [{ shift: { sort_order: 'asc' } }, { roll_no: 'asc' }] }))
+    hiddenGroups: async (a) => (ctxOf(a).demo === 'on' ? [] : demoLevels(ctxOf(a), ctxOf(a).demo !== 'only')),
+    listLearners: (a, groupRef) => db(anyOf(a), async (tx) => (await tx.registrations.findMany({ where: { level_id: groupRef, deleted_at: null, status: 'approved' }, include: { student: true, centre: { include: { zone: true } }, shift: true }, orderBy: [{ shift: { sort_order: 'asc' } }, { roll_no: 'asc' }] }))
       .map((r) => ({ ref: r.id, name: r.student.name, code: r.roll_no, meta: { Shift: r.shift.name, Centre: `${r.centre.code} ${r.centre.name}`, Zone: r.centre.zone.name } }))),
     async onResult(a, r, { overwrite }) {
-      const c = ctxOf(a);
+      const c = anyOf(a);
       await db(c, async (tx) => {
         const old = await tx.results.findUnique({ where: { registration_id: r.learnerRef } }), live = old && !old.deleted_at, same = live && Number(old.original_marks) === r.marks;
         if (live && same && old.external_ref === ref(r.examId)) return; // already delivered; keeps any later adjustment
@@ -27,12 +28,12 @@ export function portalHost(getCtx: (req: Request) => Promise<Ctx | null>): MathS
       }).catch((e) => { const m = /Marks [\d.]+ are above the maximum [\d.]+/.exec(String(e?.message)); throw m ? new AppError(m[0]) : e instanceof AppError ? e : (console.error(e), new AppError('The portal could not save the marks.')); });
     },
     async onResultWithdrawn(a, r) {
-      await db(ctxOf(a), async (tx) => { const old = await tx.results.findUnique({ where: { registration_id: r.learnerRef }, include: { registration: true } });
+      await db(anyOf(a), async (tx) => { const old = await tx.results.findUnique({ where: { registration_id: r.learnerRef }, include: { registration: true } });
         if (!old || old.deleted_at || old.external_ref !== ref(r.examId)) return; // never touch marks MathScan did not write
         if (old.published_at) throw new AppError('This result is published. Unpublish it in Results first.');
         await tx.results.update({ where: { id: old.id }, data: { deleted_at: new Date(), position: null, position_source: 'computed', override_reason: null } }); await recompute(tx, old.championship_id, old.registration.level_id); await audit(tx, ctxOf(a), 'marks.scan_reopened', 'result', old.id); });
     },
-    notify: (a, n) => db(ctxOf(a), (tx) => notify(tx, ctxOf(a), { to: [...ADMINS, 'examiner'], kind: 'mathscan', title: n.title, body: n.body, href: `${MATHSCAN_PATH}/${n.path}`, key: `mathscan:${n.kind}` })),
+    notify: async (a, n) => { if (n.groupRef && (await demoLevels(ctxOf(a), true)).includes(n.groupRef)) return; await db(ctxOf(a), async (tx) => { if (n.userId && await tx.memberships.findFirst({ where: { user_id: n.userId, demo: true } })) return; await notify(tx, ctxOf(a), { to: [...ADMINS, 'examiner'], kind: 'mathscan', title: n.title, body: n.body, href: `${MATHSCAN_PATH}/${n.path}`, key: `mathscan:${n.kind}` }); }); },
   };
 }
 const g = globalThis as unknown as { __mathscan?: ReturnType<typeof createMathScan> };

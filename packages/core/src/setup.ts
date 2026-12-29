@@ -10,8 +10,8 @@ export const levelKey = (code: string) => code.toLowerCase().replace(/[^\p{L}\p{
 type Person = { id: string; name: string; super?: boolean };
 const toOrg = (r: any): Org => ({ id: r.org_id ?? r.id, name: r.org_name ?? r.name, slug: r.slug, primary_color: r.primary_color, roll_pattern: r.roll_pattern, logo: r.logo ?? null });
 export async function contextsFor(user: Person): Promise<Ctx[]> {
-  const rows = await dbUser(user.id, (tx) => tx.$queryRaw<any[]>`select m.role, m.zone_id, m.centre_id, m.shift_ids, o.id, o.name, o.slug, o.primary_color, o.roll_pattern, o.logo from memberships m join organisations o on o.id = m.org_id where m.user_id = ${user.id} and m.deleted_at is null and o.status = 'active' and (m.centre_id is null or app_centre_open(m.centre_id)) order by m.created_at`);
-  return rows.map((r) => ({ userId: user.id, userName: user.name, role: r.role as Role, zoneId: r.zone_id, centreId: r.centre_id, shiftIds: r.shift_ids, org: toOrg(r) }));
+  const rows = await dbUser(user.id, (tx) => tx.$queryRaw<any[]>`select m.role, m.zone_id, m.centre_id, m.shift_ids, o.id, o.name, o.slug, o.primary_color, o.roll_pattern, o.logo, o.show_demo, m.demo from memberships m join organisations o on o.id = m.org_id where m.user_id = ${user.id} and m.deleted_at is null and o.status = 'active' and (o.show_demo or not m.demo) and (m.centre_id is null or app_centre_open(m.centre_id)) order by m.created_at`);
+  return rows.map((r) => ({ userId: user.id, userName: user.name, role: r.role as Role, zoneId: r.zone_id, centreId: r.centre_id, shiftIds: r.shift_ids, org: toOrg(r), demo: r.demo ? 'only' : r.show_demo && r.role === 'owner' ? 'on' : undefined }));
 }
 export type PlatformOrg = { id: string; name: string; slug: string; primary_color: string; roll_pattern: string; phone: string | null; area: string | null; city: string | null; state: string | null; status: string; created_at: Date; owner_name: string | null; centres: number; students: number; logins: number };
 /** Every company on the platform. Empty for anyone who is not a super admin: the database checks. */
@@ -20,7 +20,7 @@ export const setOrgStatus = (userId: string, orgId: string, status: 'active' | '
 /** A super admin works inside a company with organiser rights; every action carries their name in its history. */
 export async function superContext(user: Person, orgId: string): Promise<Ctx | null> { const o = (await platformOrgs(user.id)).find((x) => x.id === orgId); if (!o) return null;
   const ctx: Ctx = { userId: user.id, userName: `${user.name} (super admin)`, role: 'owner', zoneId: null, centreId: null, shiftIds: [], org: toOrg(o), super: true };
-  ctx.org.logo = (await db(ctx, (tx) => tx.organisations.findUnique({ where: { id: orgId }, select: { logo: true } })))?.logo ?? null; return ctx; }
+  const x = await db(ctx, (tx) => tx.organisations.findUnique({ where: { id: orgId }, select: { logo: true, show_demo: true } })); ctx.org.logo = x?.logo ?? null; ctx.demo = x?.show_demo ? 'on' : undefined; return ctx; }
 
 export async function createOrg(user: Person, d: { name: string; phone?: string; area?: string; city?: string; state?: string }) {
   const name = z.string().trim().min(2, 'Enter the company or centre name').max(80).parse(d.name), base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'org';
@@ -39,7 +39,7 @@ export const updateOrg = (ctx: Ctx, input: unknown) => { need(ctx, 'org.manage')
   return db(ctx, async (tx) => { await tx.organisations.update({ where: { id: ctx.org.id }, data: d }); await audit(tx, ctx, 'organisation.updated', 'organisation', ctx.org.id, d); }); };
 
 // ---- championships ----
-export const listChampionships = (ctx: Ctx) => db(ctx, (tx) => tx.championships.findMany({ where: { deleted_at: null }, orderBy: [{ year: 'desc' }, { created_at: 'desc' }], include: { _count: { select: { registrations: { where: { deleted_at: null } }, levels: true } } } }));
+export const listChampionships = (ctx: Ctx) => db(ctx, (tx) => tx.championships.findMany({ where: { deleted_at: null }, orderBy: [{ demo: 'asc' }, { year: 'desc' }, { created_at: 'desc' }], include: { _count: { select: { registrations: { where: { deleted_at: null } }, levels: true } } } }));
 const ChampIn = z.object({ name: z.string().trim().min(2).max(100), year: z.coerce.number().int().min(2000).max(2100), venue: z.string().trim().max(160).optional(), event_date: z.string().optional(), copyFrom: z.string().optional() });
 export async function createChampionship(ctx: Ctx, input: unknown) { need(ctx, 'setup.manage'); const d = ChampIn.parse(input);
   return db(ctx, async (tx) => {

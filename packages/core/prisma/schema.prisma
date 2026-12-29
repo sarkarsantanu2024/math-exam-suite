@@ -87,6 +87,7 @@ model organisations {
   city          String?
   state         String?
   status        String   @default("active") // active | suspended
+  show_demo     Boolean  @default(false)
   created_at    DateTime @default(now()) @db.Timestamptz
   updated_at    DateTime @default(now()) @updatedAt @db.Timestamptz
 }
@@ -113,6 +114,7 @@ model memberships {
   zone_id    String?   @db.Uuid
   centre_id  String?   @db.Uuid
   shift_ids  String[]  @default([]) @db.Uuid
+  demo       Boolean   @default(false) // practice examiner
   created_at DateTime  @default(now()) @db.Timestamptz
   updated_at DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at DateTime? @db.Timestamptz
@@ -148,6 +150,7 @@ model championships {
   created_at   DateTime  @default(now()) @db.Timestamptz
   updated_at   DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at   DateTime? @db.Timestamptz
+  demo         Boolean   @default(false) // made-up data, hidden unless app.demo is on
   levels       levels[]
   registrations registrations[]
 
@@ -194,6 +197,7 @@ model centres {
   address        String?
   status         String          @default("active")
   legacy_id      String?
+  demo           Boolean         @default(false)
   created_at     DateTime        @default(now()) @db.Timestamptz
   updated_at     DateTime        @default(now()) @updatedAt @db.Timestamptz
   zone           zones           @relation(fields: [zone_id], references: [id])

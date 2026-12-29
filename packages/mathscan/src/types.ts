@@ -15,12 +15,14 @@ export interface MathScanHost {
   /** e.g. championship levels, school classes, batches */
   listGroups(actor: Actor): Promise<Group[]>;
   listLearners(actor: Actor, groupRef: string): Promise<Learner[]>;
+  /** Optional: groups whose papers and results are left out of every list for now. */
+  hiddenGroups?(actor: Actor): Promise<string[]>;
   /** Called when a sheet is final. Must be idempotent per learnerRef. Throw to report failure; `overwrite` is set when the user confirmed replacing existing marks. */
   onResult(actor: Actor, result: ResultPayload, opts: { overwrite: boolean }): Promise<void>;
   /** Called when a final sheet is reopened. */
   onResultWithdrawn(actor: Actor, result: { sheetId: string; examId: string; learnerRef: string }): Promise<void>;
   /** Optional: tell people something needs attention. `path` is relative to the MathScan screens. */
-  notify?(actor: Actor, n: { kind: 'review' | 'scan_failed' | 'undelivered'; title: string; body: string; path: string }): Promise<void>;
+  notify?(actor: Actor, n: { kind: 'review' | 'scan_failed' | 'undelivered'; title: string; body: string; path: string; groupRef?: string; /** who sent the picture */ userId?: string }): Promise<void>;
 }
 
 /** Private file storage for scans. */
@@ -31,8 +33,8 @@ export interface Reading { no: number; recognized: boolean; blank: boolean; cand
 export interface OcrProvider {
   health(): Promise<{ ok: boolean; detail: string }>;
   split(pdf: Uint8Array, page: number): Promise<{ pages: number; image: Uint8Array }>;
-  locate(image: Uint8Array): Promise<{ qr: string | null; sharpness: number; image: Uint8Array }>;
-  read(flat: Uint8Array, regions: Region[]): Promise<Reading[]>;
+  locate(image: Uint8Array): Promise<{ qr: string | null; sharpness: number; image: Uint8Array; /** corner marks seen, 2 to 4 */ corners?: number }>;
+  read(flat: Uint8Array, regions: Region[], corners?: number): Promise<Reading[]>;
 }
 
 export type Cell = { kind: 'sign' | 'int' | 'frac'; x: number; y: number; w: number; h: number };

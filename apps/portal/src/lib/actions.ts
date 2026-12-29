@@ -29,6 +29,8 @@ export const openOrg = async (id: string) => safe(async () => { (await cookies()
 export const leaveOrg = async () => safe(async () => { (await cookies()).delete('org'); (await cookies()).delete('champ'); revalidatePath('/', 'layout'); });
 export const orgStatus = async (id: string, s: 'active' | 'suspended') => safe(async () => { await core.setOrgStatus((await me()).id, id, s); revalidatePath('/platform'); });
 export const openChampionship = async (id: string) => safe(async () => { (await cookies()).set('champ', id, ONE_YEAR); revalidatePath('/', 'layout'); });
+/** Demo data on opens the demo championship; off goes back to the real one. */
+export const setDemo = async (on: boolean) => run(async (c) => { const id = await core.setDemo(c, on), k = await cookies(); if (id) k.set('champ', id, ONE_YEAR); else k.delete('champ'); });
 
 // ---- setup ----
 export const createChampionship = async (f: FormData) => run(async (c) => { const h = await core.createChampionship(c, obj(f)); (await cookies()).set('champ', h.id, ONE_YEAR); return h.id; });

@@ -53,8 +53,4 @@ export function place(questions: Pick<Question, 'no' | 'prompt' | 'lines'>[], s:
   return { layout: { version: 1, pages: Math.ceil(questions.length / perPage), regions }, placed };
 }
 
-export const qrText = (token: string, page: number) => `MS1:${token}:${page}`;
-export function parseQr(text: string | null): { token: string; page: number } | null {
-  const m = /^MS1:([A-Za-z0-9_-]{8,40}):(\d{1,3})$/.exec(text ?? '');
-  return m ? { token: m[1]!, page: Number(m[2]) } : null;
-}
+export { parseCode, qrPlain, qrStudent, qrText } from './codes';

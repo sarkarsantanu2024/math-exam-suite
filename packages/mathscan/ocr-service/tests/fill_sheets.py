@@ -58,7 +58,13 @@ def photo(img):
 pdf = pdfium.PdfDocument(job["pdf"])
 Path(job["out"]).mkdir(parents=True, exist_ok=True)
 for p in job["pages"]:
-    img = pdf[p["index"]].render(scale=SCALE).to_numpy()[:, :, :3].copy()
+    sheet = pdf[p["index"]]  # Legal and A3 carry the A4 sheet enlarged and centred: write on that part
+    pw, ph = sheet.get_size()
+    k = min(pw / 595.28, ph / 841.89)
+    full = sheet.render(scale=SCALE / k).to_numpy()[:, :, :3].copy()
+    ah, aw = round(841.89 * SCALE), round(595.28 * SCALE)
+    oy, ox = max(0, (full.shape[0] - ah) // 2), max(0, (full.shape[1] - aw) // 2)
+    img = full[oy : oy + ah, ox : ox + aw]
     shade = int(rng.integers(20, 95))  # dark pen to ordinary pencil
     for r in job["regions"]:
         a = p["answers"].get(str(r["no"]))
@@ -73,6 +79,5 @@ for p in job["pages"]:
             write(img, c, ch, shade)
         for ch, c in zip(part, cells["frac"]):
             write(img, c, ch, shade)
-    if job["mode"] == "photo":
-        img = photo(img)
+    img = photo(full) if job["mode"] == "photo" else full
     cv2.imwrite(f"{job['out']}/{p['index']}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 82])

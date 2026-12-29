@@ -8,7 +8,7 @@ export * from './types';
 export { databaseStorage, diskStorage, httpOcr, PageProblem } from './server/providers';
 export { canonical, classify, evaluate, fitsBoxes, total } from './evaluate';
 export { GENERATORS, generate } from './generate';
-export { place, parseQr, qrText } from './layout';
+export { place, parseCode, qrPlain, qrStudent, qrText } from './layout';
 
 /** Plug MathScan into any application: give it a database pool, storage, a reader and a host. */
 export function createMathScan(o: { pool: pg.Pool; storage: Storage; ocr: OcrProvider; host: MathScanHost; basePath: string; background?: (work: () => Promise<void>) => void }) {

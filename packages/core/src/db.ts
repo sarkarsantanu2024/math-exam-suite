@@ -4,7 +4,7 @@ import { Prisma, PrismaClient } from './generated/client';
 import { can, type Action, type Role } from './permissions';
 
 export type Org = { id: string; name: string; slug: string; primary_color: string; roll_pattern: string; logo: string | null };
-export type Ctx = { userId: string; userName: string; role: Role; zoneId: string | null; centreId: string | null; shiftIds: string[]; org: Org; super?: boolean };
+export type Ctx = { userId: string; userName: string; role: Role; zoneId: string | null; centreId: string | null; shiftIds: string[]; org: Org; super?: boolean; /** demo data: on = shown beside the real data, only = nothing else (practice examiner), empty = hidden */ demo?: 'on' | 'only' };
 export type Tx = Prisma.TransactionClient;
 export { Prisma };
 
@@ -19,7 +19,7 @@ export const prisma = (g.__prisma ??= new PrismaClient({ adapter: new PrismaPg(p
 export function db<T>(ctx: Ctx, fn: (tx: Tx) => Promise<T>, timeout = 20_000): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`select set_config('app.org_id', ${ctx.org.id}, true), set_config('app.user_id', ${ctx.userId}, true), set_config('app.role', ${ctx.role}, true),
-      set_config('app.zone_id', ${ctx.zoneId ?? ''}, true), set_config('app.centre_id', ${ctx.centreId ?? ''}, true), set_config('app.shift_ids', ${`{${ctx.shiftIds.join(',')}}`}, true)`;
+      set_config('app.zone_id', ${ctx.zoneId ?? ''}, true), set_config('app.centre_id', ${ctx.centreId ?? ''}, true), set_config('app.shift_ids', ${`{${ctx.shiftIds.join(',')}}`}, true), set_config('app.demo', ${ctx.demo ?? ''}, true)`;
     return fn(tx);
   }, { timeout, maxWait: 10_000 });
 }
