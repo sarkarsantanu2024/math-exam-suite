@@ -2,12 +2,13 @@ import { A4, finish, fit, INK, newDoc, qr, RULE, SOFT, type Doc } from '@nexvora
 import { randomBytes } from 'node:crypto';
 import { orgLogo } from './brand';
 import { AppError, db, need, prisma, Prisma, rateLimit, type Ctx } from './db';
+import { hallFor, readExamDay } from './examday';
 import { ordinal, type Band } from './grades';
 import { gradeSets } from './marks';
 import { themeOf } from './theme';
 import { COLS, FROM, where, type Filters, type StudentRow } from './students';
 
-const rowsFor = (ctx: Ctx, f: Filters, id: string | null, extra: Prisma.Sql) => db(ctx, async (tx) => ({ h: await tx.championships.findUniqueOrThrow({ where: { id: f.championship } }), shifts: new Map((await tx.shifts.findMany()).map((s) => [s.id, s.timing])),
+const rowsFor = (ctx: Ctx, f: Filters, id: string | null, extra: Prisma.Sql) => db(ctx, async (tx) => ({ h: await tx.championships.findUniqueOrThrow({ where: { id: f.championship } }), day: await readExamDay(tx, f.championship),
   rows: await tx.$queryRaw<StudentRow[]>`select ${COLS} from ${FROM} where ${where(f)} and (${id}::uuid is null or g.id = ${id}::uuid) ${extra} order by c.code, l.sort_order, g.roll_no limit 2001` }));
 const day = (d: Date | null) => (d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : '');
 
@@ -18,15 +19,15 @@ async function logoFor(ctx: Ctx, doc: Doc) {
 }
 /** Admit cards: four on an A4 page with cut lines, to save paper. */
 export async function admitCards(ctx: Ctx, f: Filters, id: string | null) { need(ctx, 'documents.print');
-  const { h, rows, shifts } = await rowsFor(ctx, f, id, Prisma.sql`and g.status = 'approved'`); if (!rows.length) throw new AppError('No approved students to print for.'); if (rows.length > 2000) throw new AppError('Print at most 2,000 cards at a time. Choose a centre, shift or level.');
+  const { h, rows, day: plan } = await rowsFor(ctx, f, id, Prisma.sql`and g.status = 'approved'`), times = new Map(plan.shifts.map((s) => [s.shift_id, s])); if (!rows.length) throw new AppError('No approved students to print for.'); if (rows.length > 2000) throw new AppError('Print at most 2,000 cards at a time. Choose a centre, shift or level.');
   const doc = newDoc({ title: 'Admit cards' }), logo = await logoFor(ctx, doc), ch = A4.h / 4, m = 34;
   rows.forEach((r, i) => { const k = i % 4, y = k * ch; if (!k) doc.addPage(); if (k) doc.moveTo(12, y).lineTo(A4.w - 12, y).dash(3, { space: 4 }).lineWidth(0.5).stroke(SOFT).undash();
     const w = A4.w - 2 * m, mid = w - 112; doc.rect(m, y + 20, 5, ch - 40).fill(ctx.org.primary_color); const x = m + 18;
     const lw = logo(x, y + 19, 80, 32), hx = lw ? x + lw + 9 : x, hw = mid - 10 - (hx - x); fit(doc, ctx.org.name, hx, y + 20, hw, 10, { color: SOFT }); fit(doc, `${h.name} ${h.year}`, hx, y + 33, hw, 15, { bold: true }); fit(doc, 'ADMIT CARD', A4.w - m - 94, y + 22, 94, 11, { bold: true, align: 'right' });
     fit(doc, r.name, x, y + 60, mid - 10, 17, { bold: true });
     const cell = (cx: number, cy: number, cw: number, k2: string, v: string) => { fit(doc, k2, cx, cy, cw, 8, { color: SOFT }); fit(doc, v, cx, cy + 10, cw, 12, { bold: true }); }, q = (mid - 10) / 3;
-    cell(x, y + 88, q - 8, 'Roll no', r.roll_no); cell(x + q, y + 88, q - 8, 'Level', r.level); cell(x + 2 * q, y + 88, q - 8, 'Shift', r.shift); cell(x, y + 118, q - 8, 'Date', day(h.event_date) || 'To be announced'); cell(x + q, y + 118, 2 * q - 8, 'Time', shifts.get(r.shift_id) || 'To be announced');
-    cell(x, y + 148, q * 3 - 8, 'Venue', h.venue || 'To be announced'); fit(doc, `Centre ${r.centre_code} ${r.centre}, ${r.zone}`, x, y + 178, mid, 8.5, { color: SOFT });
+    cell(x, y + 88, q - 8, 'Roll no', r.roll_no); cell(x + q, y + 88, q - 8, 'Level', r.level); cell(x + 2 * q, y + 88, q - 8, 'Shift', r.shift); cell(x, y + 118, q - 8, 'Date', day((times.get(r.shift_id)?.held_on ? new Date(times.get(r.shift_id)!.held_on!) : h.event_date)) || 'To be announced'); cell(x + q, y + 118, 2 * q - 8, 'Time', times.get(r.shift_id)?.text?.replace(/^\w{3} \d+ \w{3,4}, /, '') || 'To be announced'); const hall = hallFor(plan.halls, r.level_id, r.shift_id);
+    cell(x, y + 148, (hall ? q * 2 : q * 3) - 8, 'Venue', [h.venue, h.address].filter(Boolean).join(', ') || 'To be announced'); if (hall) cell(x + 2 * q, y + 148, q - 8, 'Hall', [hall.name, hall.place].filter(Boolean).join(', ')); fit(doc, `Centre ${r.centre_code} ${r.centre}, ${r.zone}`, x, y + 178, mid, 8.5, { color: SOFT });
     qr(doc, `${r.roll_no}`, A4.w - m - 84, y + 48, 84); doc.moveTo(A4.w - m - 94, y + ch - 32).lineTo(A4.w - m, y + ch - 32).lineWidth(0.6).stroke(INK); fit(doc, 'Authorised signature', A4.w - m - 94, y + ch - 29, 94, 7.5, { align: 'center', color: SOFT }); });
   return finish(doc); }
 

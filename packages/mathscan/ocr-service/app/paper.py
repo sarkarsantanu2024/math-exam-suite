@@ -5,14 +5,15 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from . import printed
 from .page import PageError
 
 LONG = 2600  # pixels on the longer side while looking for tables
 TILTS = np.linspace(-6.0, 6.0, 49)  # how much a row may climb per column
 
 
-def _fit(img: np.ndarray) -> np.ndarray:
-    k = LONG / max(img.shape[:2])
+def _fit(img: np.ndarray, part: float = 1) -> np.ndarray:
+    k = LONG * part / max(img.shape[:2])
     return cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
 
 
@@ -25,8 +26,19 @@ def light(img: np.ndarray) -> np.ndarray:
     return np.clip(gray.astype(np.float32) / np.maximum(bg, 30) * 255, 0, 255).astype(np.uint8)
 
 
-def strips(lit: np.ndarray) -> list[np.ndarray]:
-    """Masks of the dark strips with the question numbers, top to bottom. Pieces of one strip (glare, a worn print) are joined."""
+def _end(lab: np.ndarray, p: dict, right: bool) -> tuple[float, float]:
+    """Slope and height of the last stretch of a strip: on folded paper the whole strip is not one straight line."""
+    w = p["x1"] - p["x0"]
+    n = int(np.clip(0.3 * w, 60, 260))
+    x0, x1 = (max(p["x0"], p["x1"] - n), p["x1"]) if right else (p["x0"], min(p["x1"], p["x0"] + n))
+    ys, xs = np.where(np.isin(lab[:, x0:x1], p["ids"]))
+    k, c = np.polyfit(xs + x0, ys, 1)
+    return float(k), float(c)
+
+
+def strips(lit: np.ndarray) -> list[tuple[np.ndarray, bool, bool]]:
+    """Masks of the dark strips with the question numbers, top to bottom, and whether the picture cuts them left or right.
+    Pieces of one strip (glare, a fold, a worn print) are joined."""
     H, W = lit.shape
     dark = (cv2.GaussianBlur(lit, (5, 5), 0) < 150).astype(np.uint8)
     dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((9, 25), np.uint8))
@@ -35,30 +47,43 @@ def strips(lit: np.ndarray) -> list[np.ndarray]:
     parts = []
     for i in range(1, n):
         x, y, w, h, area = stats[i]
-        if w < 0.03 * W or x <= 2 or x + w >= W - 2 or y + h >= H - 2 or area > 90 * w:
+        left, right = x <= 2, x + w >= W - 2
+        if w < (0.12 if left or right else 0.03) * W or y <= 2 or y + h >= H - 2 or area > 90 * w:
             continue
         ys, xs = np.where(lab[y : y + h, x : x + w] == i)
         thick = area / w
         if not 18 <= thick <= 80 or lit[y : y + h, x : x + w][lab[y : y + h, x : x + w] == i].mean() > 135:
             continue
         k, c = np.polyfit(xs + x, ys + y, 1)
-        parts.append({"ids": [i], "x0": x, "x1": x + w, "k": k, "c": c, "t": thick})
+        parts.append({"ids": [i], "x0": x, "x1": x + w, "k": k, "c": c, "t": thick, "left": left, "right": right})
     parts.sort(key=lambda p: p["x0"])
     joined: list[dict] = []
     for p in parts:
         for q in joined:
             mid = (q["x1"] + p["x0"]) / 2
-            if -20 < p["x0"] - q["x1"] < 0.35 * W and abs((q["k"] * mid + q["c"]) - (p["k"] * mid + p["c"])) < 26 and 0.5 < p["t"] / q["t"] < 2 and abs(p["k"] - q["k"]) < 0.08:
+            gap = p["x0"] - q["x1"]
+            if gap > max(0.06 * W, 1.5 * min(p["x1"] - p["x0"], q["x1"] - q["x0"])):
+                continue  # a shadow far beside the strip
+            if not (-20 < gap < 0.35 * W and 0.5 < p["t"] / q["t"] < 2):
+                continue
+            near = abs((q["k"] * mid + q["c"]) - (p["k"] * mid + p["c"])) < 26 and abs(p["k"] - q["k"]) < 0.08
+            if not near and gap < 0.06 * W:
+                (ka, ca), (kb, cb) = _end(lab, q, True), _end(lab, p, False)
+                # a sharp fold: the ends point apart, but they still meet
+                tip = [float(np.median(np.where(np.isin(lab[:, max(0, a) : b], s["ids"]))[0])) for s, a, b in ((q, q["x1"] - 24, q["x1"]), (p, p["x0"], p["x0"] + 24))]
+                near = abs((ka * mid + ca) - (kb * mid + cb)) < 24 and abs(ka - kb) < 0.3 or gap < 0.02 * W and abs(tip[0] - tip[1]) < 1.2 * max(p["t"], q["t"])
+            if near:
                 ys, xs = np.where(np.isin(lab, q["ids"] + p["ids"]))
                 q["ids"] += p["ids"]
                 q["x1"] = max(q["x1"], p["x1"])
+                q["right"] = q["right"] or p["right"]
                 q["k"], q["c"] = np.polyfit(xs, ys, 1)
                 break
         else:
             joined.append(p)
-    joined = [q for q in joined if q["x1"] - q["x0"] > 0.2 * W and q["x1"] - q["x0"] > 8 * q["t"]]
+    joined = [q for q in joined if q["x1"] - q["x0"] > 0.12 * W and q["x1"] - q["x0"] > 5 * q["t"]]
     joined.sort(key=lambda q: q["k"] * (q["x0"] + q["x1"]) / 2 + q["c"])
-    return [np.isin(lab, q["ids"]).astype(np.uint8) for q in joined]
+    return [(np.isin(lab, q["ids"]).astype(np.uint8), q["left"], q["right"]) for q in joined]
 
 
 def _edge(mask: np.ndarray) -> tuple[int, int, np.ndarray, np.ndarray]:
@@ -81,8 +106,8 @@ def _edge(mask: np.ndarray) -> tuple[int, int, np.ndarray, np.ndarray]:
 
 def tables(lit: np.ndarray) -> list[dict]:
     """Every table: its columns with the printed sum and the answer cell as four corner points in the picture."""
-    masks = strips(lit)
-    edges = [_edge(m) for m in masks]
+    found = strips(lit)
+    edges = [_edge(m) for m, _, _ in found]
     out = []
     for n, (x0, x1, top, bot) in enumerate(edges):
         side = 30
@@ -99,15 +124,17 @@ def tables(lit: np.ndarray) -> list[dict]:
         mu = np.tile(np.arange(w, dtype=np.float32) + x0 - side, (depth, 1))
         mv = (line[None] + np.arange(depth)[:, None]).astype(np.float32)
         flat = cv2.remap(lit, mu, mv, cv2.INTER_LINEAR, borderValue=255)
-        t = _table(flat, side, float(np.median(bot - top)))
+        cut = found[n][1:]
+        t = _table(flat, side, cut)
         if t:
+            t.update(x0=x0, x1=x1, k=float(k), y=float(np.median(bot)), cut=cut)
             t["at"] = lambda u, v, mu=mu, line=line, x0=x0, side=side: (u + x0 - side, float(np.interp(u, np.arange(len(line)), line)) + v)
             t["flat"] = flat
             out.append(t)
     return out
 
 
-def _table(flat: np.ndarray, side: int, strip: float) -> dict | None:
+def _table(flat: np.ndarray, side: int, cut: tuple[bool, bool] = (False, False)) -> dict | None:
     H, W = flat.shape
     ink = cv2.morphologyEx(flat, cv2.MORPH_BLACKHAT, np.ones((15, 15), np.uint8))
     ink = (ink > 28).astype(np.uint8)
@@ -150,9 +177,9 @@ def _table(flat: np.ndarray, side: int, strip: float) -> dict | None:
         d = r["u"] - q["u"]
         steps = max(1, round(d / width((q["u"] + r["u"]) / 2)))
         cols += [q["fit"] + (r["fit"] - q["fit"]) * j / steps for j in range(1, steps)] + [r["fit"]]
-    while (at := float(np.polyval(cols[0], 10))) - side > 0.6 * width(at):
+    while not cut[0] and (at := float(np.polyval(cols[0], 10))) - side > 0.6 * width(at):
         cols.insert(0, cols[0] - np.array([0, width(at)]))
-    while W - side - (at := float(np.polyval(cols[-1], 10))) > 0.6 * width(at):
+    while not cut[1] and W - side - (at := float(np.polyval(cols[-1], 10))) > 0.6 * width(at):
         cols.append(cols[-1] + np.array([0, width(at)]))
     count = len(cols) - 1
     if not 2 <= count <= 30:
@@ -399,7 +426,7 @@ def _read(ink: np.ndarray, strong: float, provider) -> dict:
 # ---------- the printed sums, for making the answer key once per paper ----------
 
 
-def read_sums(flat: np.ndarray, quads: list[np.ndarray], provider) -> list[dict]:
+def read_sums(flat: np.ndarray, quads: list[np.ndarray]) -> list[dict]:
     """The printed numbers of every question of a table, top to bottom."""
     cells = [_print(flat, q) for q in quads]
     glyphs = [g for _, _, gs, _ in cells for g in gs]
@@ -407,7 +434,7 @@ def read_sums(flat: np.ndarray, quads: list[np.ndarray], provider) -> list[dict]
         return [{"lines": [], "confidence": 0.0} for _ in quads]
     tall = float(np.median([g[4] for g in glyphs]))
     wide = float(np.median([g[3] for g in glyphs if g[4] > 0.7 * tall]))
-    return [_numbers(lab, stats, [g for g in gs if g[4] > 0.7 * tall and g[4] < 1.5 * tall], tall, wide, provider) for _, lab, gs, stats in cells]
+    return [_numbers(cell, lab, stats, [g for g in gs if g[4] > 0.7 * tall and g[4] < 1.5 * tall], tall, wide) for cell, lab, gs, stats in cells]
 
 
 def _print(flat: np.ndarray, quad: np.ndarray):
@@ -421,7 +448,18 @@ def _print(flat: np.ndarray, quad: np.ndarray):
     return cell, lab, glyphs, stats
 
 
-def _numbers(lab, stats, glyphs, tall: float, wide: float, provider) -> dict:
+def _sign(ink: np.ndarray, tall: float, wide: float) -> int:
+    """How many columns at the left are a minus that touches its digit; 0 when there is none."""
+    if ink.shape[1] < 1.25 * wide:
+        return 0
+    rows = np.arange(ink.shape[0])[:, None]
+    high = np.array([np.ptp(rows[ink[:, x] > 0]) + 1 if ink[:, x].any() else 0 for x in range(ink.shape[1])])
+    n = int(np.argmax(high > 0.36 * tall))
+    mid = np.where(ink[:, : max(n, 1)].any(axis=1))[0].mean() if n else 0
+    return n if n >= 0.25 * wide and 0.3 < mid / ink.shape[0] < 0.75 else 0
+
+
+def _numbers(cell, lab, stats, glyphs, tall: float, wide: float) -> dict:
     if not glyphs:
         return {"lines": [], "confidence": 0.0}
     dashes = [d for d in stats[1:] if d[3] < 0.45 * tall and 0.25 * wide < d[2] < 1.1 * wide and d[2] > 1.4 * d[3]]
@@ -432,24 +470,29 @@ def _numbers(lab, stats, glyphs, tall: float, wide: float, provider) -> dict:
             rows[-1].append(g)
         else:
             rows.append([g])
-    narrow = 0.6 * tall / wide  # the picture may stretch the print; the digit reader wants natural proportions
     lines, sure = [], 1.0
     for row in rows:
         row.sort(key=lambda g: g[1])
-        text = ""
-        for i, x, y, gw, gh in row:
-            g = np.where(lab[y : y + gh, x : x + gw] == i, 255, 0).astype(np.uint8)
-            k = max(1, round(gw / (1.12 * wide))) if gw > 1.55 * wide else 1
-            for part in np.array_split(g, k, axis=1):
-                part = cv2.resize(part, (max(3, round(part.shape[1] * narrow * 2)), gh * 2), interpolation=cv2.INTER_LINEAR)
-                ph, pw = part.shape
-                # print leans to the right: set it upright, as handwriting mostly is
-                part = cv2.warpAffine(cv2.copyMakeBorder(part, 8, 8, 24, 24, cv2.BORDER_CONSTANT), np.float32([[1, 0.17, -0.17 * ph / 2], [0, 1, 0]]), (pw + 48, ph + 16))
-                q = provider.classify([_even(part)])[0]
-                text += str(int(np.argmax(q[:10])))
-                sure = min(sure, float(q[:10].max()))
+        parts, joined = [], False
+        for n, (i, x, y, gw, gh) in enumerate(row):
+            y0, x0 = max(0, y - 6), max(0, x - 6)
+            ink = (lab[y0 : y + gh + 6, x0 : x + gw + 6] == i).astype(np.uint8)
+            grey = cell[y0 : y + gh + 6, x0 : x + gw + 6]
+            cut = _sign(ink[:, x - x0 : x - x0 + gw], tall, wide) if n == 0 else 0
+            joined = joined or cut > 0
+            k = max(1, round((gw - cut) / (1.12 * wide))) if gw - cut > 1.55 * wide else 1
+            for at in np.array_split(np.arange(x - x0 + cut, x - x0 + gw), k):
+                own = np.zeros_like(ink)
+                own[:, at[0] : at[-1] + 1] = ink[:, at[0] : at[-1] + 1]
+                if own.any():
+                    parts.append(printed.shape(grey, own))
+        if not parts:
+            continue
+        q = printed.classify(parts)
+        text = "".join(str(int(d)) for d in q.argmax(axis=1))
+        sure = min(sure, float(q.max(axis=1).min()))
         left, mid = row[0][1], np.mean([g[2] + g[4] / 2 for g in row])
-        minus = any(d[0] + d[2] <= left + 8 and left - (d[0] + d[2]) < 0.8 * wide and abs(d[1] + d[3] / 2 - mid) < 0.35 * tall for d in dashes)
+        minus = joined or any(d[0] + d[2] <= left + 8 and left - (d[0] + d[2]) < 0.8 * wide and abs(d[1] + d[3] / 2 - mid) < 0.35 * tall for d in dashes)
         lines.append(-int(text) if minus else int(text))
     return {"lines": lines, "confidence": round(sure, 3)}
 
@@ -464,8 +507,26 @@ def _place(t: dict, quad: np.ndarray, w: int, h: int) -> dict:
     return {"x": round(float(x0 / w), 5), "y": round(float(y0 / h), 5), "w": round(float((x1 - x0) / w), 5), "h": round(float((y1 - y0) / h), 5)}
 
 
-def _sums(lit: np.ndarray, provider) -> list[tuple[dict, list[dict]]]:
-    return [(t, read_sums(t["flat"], [c["sum"] for c in t["cells"]], provider)) for t in tables(lit)]
+def _sums(lit: np.ndarray) -> list[tuple[dict, list[dict]]]:
+    return [(t, read_sums(t["flat"], [c["sum"] for c in t["cells"]])) for t in _one_sheet(tables(lit))]
+
+
+def _one_sheet(ts: list[dict]) -> list[dict]:
+    """Sheets lie in piles: tables of a paper below or beside this one are left out, or another child's answers would be mixed in.
+    Tables of one sheet stand under each other: same tilt, and the same left or right edge."""
+    if len(ts) < 2:
+        return ts
+    a = max(ts, key=lambda t: t["x1"] - t["x0"])
+    wide = a["x1"] - a["x0"]
+
+    def same(t):
+        if abs(np.arctan(t["k"]) - np.arctan(a["k"])) > 0.09:
+            return False
+        lean = a["k"] * (t["y"] - a["y"])  # straight down on the paper leans when the paper does
+        left, right = abs(t["x0"] + lean - a["x0"]), abs(t["x1"] + lean - a["x1"])
+        return left < 0.09 * wide or right < 0.09 * wide or t["cut"][0] != a["cut"][0] and right < 0.15 * wide or t["cut"][1] != a["cut"][1] and left < 0.15 * wide
+
+    return [t for t in ts if same(t)]
 
 
 def _known(found) -> float:
@@ -475,11 +536,14 @@ def _known(found) -> float:
 
 def read_paper(img: np.ndarray, provider) -> tuple[np.ndarray, list[dict]]:
     """The picture the right way up, and every table on it: printed sums with the handwritten answers."""
-    img = _fit(img)
     best: tuple[float, np.ndarray, list] = (0, img, [])
-    for turn in (None, cv2.ROTATE_180, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
-        view = img if turn is None else cv2.rotate(img, turn)
-        found = _sums(light(view), provider)
+    turns = (None, cv2.ROTATE_180, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    for part, turn in [(p, t) for p in (1, 0.55) for t in turns]:  # the smaller size is for a phone held close over a part of the sheet
+        if part < 1 and best[0] >= 3:
+            break
+        view = _fit(img, part)
+        view = view if turn is None else cv2.rotate(view, turn)
+        found = _sums(light(view))
         score = _known(found)
         if score > best[0]:
             best = (score, view, found)
@@ -492,5 +556,5 @@ def read_paper(img: np.ndarray, provider) -> tuple[np.ndarray, list[dict]]:
     out = []
     for t, sums in found:
         answers = read_row(t["flat"], [c["answer"] for c in t["cells"]], provider)
-        out.append({"questions": [{"lines": q["lines"], "sure": q["confidence"], "text": r["text"], "confidence": r["confidence"], "flags": r["flags"], "place": _place(t, c["answer"], w, h)} for c, q, r in zip(t["cells"], sums, answers)]})
+        out.append({"cut": bool(t["cut"][0] or t["cut"][1]), "questions": [{"lines": q["lines"], "sure": q["confidence"], "text": r["text"], "confidence": r["confidence"], "flags": r["flags"], "place": _place(t, c["answer"], w, h)} for c, q, r in zip(t["cells"], sums, answers)]})
     return img, out

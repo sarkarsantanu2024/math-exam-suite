@@ -3,7 +3,7 @@ import type { Actor } from '../types';
 import type { LearnerReport } from '../pdf';
 import { HIDE, Problem, type Service } from './service';
 
-export const REPORTS = { results: 'Student results', centres: 'Centre wise', questions: 'Question analysis', answers: 'Answer detail', pending: 'Waiting for checking' } as const;
+export const REPORTS = { results: 'Student results', centres: 'Centre wise', progress: 'Student progress', questions: 'Question analysis', answers: 'Answer detail', pending: 'Waiting for checking' } as const;
 export type ReportKind = keyof typeof REPORTS;
 export type Filters = { examId: string | null; q: string | null; from: string | null; to: string | null };
 const day = (d: Date | string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
@@ -24,6 +24,13 @@ export function createReports(svc: Service) {
         return { title: REPORTS.results, subtitle, columns: [{ key: 'code', label: 'Roll no' }, { key: 'name', label: 'Name' }, ...metaKeys.map((k) => ({ key: `m_${k}`, label: k })), ...(f.examId ? [] : [{ key: 'exam', label: 'Exam' }]), { key: 'group', label: 'Level' },
           { key: 'marks', label: 'Marks', num: true }, { key: 'max', label: 'Out of', num: true }, { key: 'grade', label: 'Grade' }, ...(rows.some((r) => r.held_on) ? [{ key: 'held', label: 'Exam date' }] : []), { key: 'date', label: 'Marked on' }],
           rows: rows.map((r) => ({ code: r.learner_code, name: r.learner_name, ...Object.fromEntries(metaKeys.map((k) => [`m_${k}`, r.learner_meta[k] ?? ''])), exam: r.title, group: r.group_name, marks: r.marks, max: r.max_marks, grade: grade(r as any), correct: r.correct, wrong: r.wrong, blank: r.blank + r.unreadable, held: r.held_on ? day(r.held_on) : '', date: day(r.finalized_at) })) };
+      }
+      if (kind === 'progress') { // class copies only: one line per student, from the first copy to the latest
+        const rows = await tx.q(`select s.learner_ref, (array_agg(s.learner_code order by x.day desc, x.at desc))[1] as code, (array_agg(s.learner_name order by x.day desc, x.at desc))[1] as name, (array_agg(s.learner_meta order by x.day desc, x.at desc))[1] as meta, (array_agg(e.group_name order by x.day desc, x.at desc))[1] as level,
+            count(*)::int as n, round(avg(x.pct))::int as avg, round((array_agg(x.pct order by x.day, x.at))[1])::int as first, round((array_agg(x.pct order by x.day desc, x.at desc))[1])::int as last, max(x.day)::text as day
+          from mathscan.results r join mathscan.sheets s on s.id=r.sheet_id join mathscan.exams e on e.id=r.exam_id cross join lateral (select r.marks * 100.0 / nullif(r.max_marks, 0) as pct, coalesce(s.held_on, (r.finalized_at at time zone 'Asia/Kolkata')::date) as day, r.finalized_at as at) x where e.own and e.cadence<>'championship' and ${where} ${dated} group by s.learner_ref order by avg desc nulls last, name`, all);
+        return { title: REPORTS.progress, subtitle, columns: [{ key: 'code', label: 'Roll no' }, { key: 'name', label: 'Name' }, { key: 'centre', label: 'Centre' }, { key: 'level', label: 'Level' }, { key: 'n', label: 'Copies', num: true }, { key: 'avg', label: 'Average %', num: true }, { key: 'first', label: 'First %', num: true }, { key: 'last', label: 'Latest %', num: true }, { key: 'step', label: 'Change', num: true }, { key: 'day', label: 'Last copy' }],
+          rows: rows.map((r) => ({ code: r.code, name: r.name, centre: r.meta?.Centre ?? '', level: r.level, n: r.n, avg: r.avg, first: r.first, last: r.last, step: r.n > 1 && r.last !== null && r.first !== null ? `${r.last > r.first ? '+' : ''}${r.last - r.first}` : '', day: r.day ? day(r.day) : '' })) };
       }
       if (kind === 'centres') {
         const rows = await tx.q(`select coalesce(s.learner_meta->>'Centre','') as centre, e.title, e.group_name, coalesce(nullif(s.sitting,''), to_char(r.finalized_at at time zone 'Asia/Kolkata','YYYY-MM')) as sitting, count(*)::int as n, round(avg(r.marks),1) as avg, max(r.marks) as top, min(r.marks) as low, max(r.max_marks) as max, round(avg(r.accuracy),1) as acc

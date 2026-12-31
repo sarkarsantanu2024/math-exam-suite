@@ -3,7 +3,7 @@ import { AppError, audit, db, need, Prisma, type Ctx, type Tx } from './db';
 import { recompute } from './marks';
 import { ADMINS, notify } from './notify';
 import { isCentre } from './permissions';
-import { levelKey } from './setup';
+import { levelKey, partOf } from './setup';
 import { nextRolls } from './students';
 
 export type Kind = 'students' | 'marks';
@@ -13,15 +13,15 @@ const COLS: Record<Kind, ImportCol[]> = {
     { key: 'roll', label: 'Roll No', names: ['rollno', 'roll', 'rollnumber'], sample: '' }, { key: 'name', label: 'Student Name', names: ['name', 'studentname', 'student'], required: true, sample: 'Riya Sen' },
     { key: 'centre', label: 'Centre Code', names: ['centrecode', 'centercode', 'centre', 'center', 'code'], required: true, sample: '036' }, { key: 'level', label: 'Level', names: ['level'], required: true, sample: 'L - 4' }, { key: 'shift', label: 'Shift', names: ['shift'], required: true, sample: '1st Shift' }, { key: 'status', label: 'Status', names: ['status'], sample: 'Active' },
     { key: 'dob', label: 'Date of birth', names: ['dateofbirth', 'dob', 'birthdate'], sample: '2016-05-21' }, { key: 'guardian', label: 'Guardian name', names: ['guardianname', 'guardian', 'parent', 'fathername'], sample: 'A. Sen' }, { key: 'phone', label: 'Guardian phone', names: ['guardianphone', 'phone', 'mobile'], sample: '9800000000' }],
-  marks: [{ key: 'roll', label: 'Roll no', names: ['rollno', 'roll', 'rollnumber'], required: true, sample: 'G-001' }, { key: 'marks', label: 'Marks', names: ['marks', 'obtainedmarks', 'mark', 'score'], required: true, sample: '118' }],
+  marks: [{ key: 'roll', label: 'Roll no', names: ['rollno', 'roll', 'rollnumber'], required: true, sample: 'G-001' }, { key: 'marks', label: 'Marks', names: ['marks', 'obtainedmarks', 'mark', 'score'], required: true, sample: '118' }, { key: 'position', label: 'Position', names: ['position', 'rank', 'place'], sample: '' }],
 };
 export const importTemplate = (kind: Kind) => tablesXlsx([{ title: kind === 'students' ? 'Students' : 'Marks', columns: COLS[kind], rows: [Object.fromEntries(COLS[kind].map((c) => [c.key, c.sample]))] }]);
 
-export type StudentRef = { centres: Map<string, string>; levels: Map<string, string>; shifts: Map<string, string>; taken: Set<string>; onlyCentre: string | null; /** Students already in the championship, by roll number and by who they are. */ have?: Map<string, Known>; same?: Map<string, (string | null)[]> };
+export type StudentRef = { centres: Map<string, string>; levels: Map<string, string>; shifts: Map<string, string>; taken: Set<string>; onlyCentre: string | null; /** codes of centres that are not part of this championship */ outside?: Map<string, string>; /** Students already in the championship, by roll number and by who they are. */ have?: Map<string, Known>; same?: Map<string, (string | null)[]> };
 type Known = { name: string; centre_id: string; level_id: string; shift_id: string; at: string };
 const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 const who = (d: { name?: string; centre_id: string | null; level_id: string | null; shift_id: string | null }) => [plain(d.name ?? ''), d.centre_id, d.level_id, d.shift_id].join('|');
-export type MarksRef = { regs: Map<string, { id: string; max: number; level: string; marks?: number | null; original?: number | null }>; };
+export type MarksRef = { regs: Map<string, { id: string; max: number; level: string; marks?: number | null; original?: number | null; position?: number | null; published?: boolean }>; };
 /** "1st Shift", "Shift 1", "1" and "1st" are the same shift. Named shifts such as "Morning" stay as they are. */
 export const shiftKey = (s: string) => { const k = s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), n = /^(\d+)(?:st|nd|rd|th)?(?:shift)?$|^shift(\d+)$/.exec(k); return n ? `shift${Number(n[1] ?? n[2])}` : k; };
 /** Excel turns 036 into 36, so a code is also found without its leading zeros, unless that is another centre's code. */
@@ -39,7 +39,7 @@ export function checkStudent(r: Record<string, string>, ref: StudentRef, seen: S
   // Without a roll number a student is the same when name, centre, level and shift match and no date of birth says otherwise.
   if (!roll && ref.same?.get(id)?.some((d) => !d || !dob || d === dob)) return dup('Already added');
   if ((r.name ?? '').length < 2) errors.push('Name is missing');
-  if (!centre) errors.push(r.centre ? `Centre code ${r.centre} is not known. Add the centre first` : 'Centre code is missing'); else if (ref.onlyCentre && centre !== ref.onlyCentre) errors.push('This is another centre');
+  if (!centre) errors.push(r.centre ? (ref.outside?.has((r.centre ?? '').toUpperCase()) ? `Centre ${r.centre} does not take part in this championship` : `Centre code ${r.centre} is not known. Add the centre first`) : 'Centre code is missing'); else if (ref.onlyCentre && centre !== ref.onlyCentre) errors.push('This is another centre');
   if (!level) errors.push(r.level ? `Level ${r.level} is not in the list` : 'Level is missing');
   if (!shift) errors.push(r.shift ? `Shift ${r.shift} is not known` : 'Shift is missing');
   if (r.status && !/^(active|approved|pending|waiting)$/i.test(r.status)) errors.push(`Status is ${r.status}, so the student is left out`);
@@ -49,11 +49,12 @@ export function checkStudent(r: Record<string, string>, ref: StudentRef, seen: S
   return { errors, dup: false, data };
 }
 export function checkMarks(r: Record<string, string>, ref: MarksRef, seen: Set<string>) {
-  const errors: string[] = [], roll = (r.roll ?? '').toUpperCase(), g = ref.regs.get(roll), m = /^\d+(\.\d{1,2})?$/.test(r.marks ?? '') ? Number(r.marks) : NaN;
-  if (g && !seen.has(roll) && !Number.isNaN(m) && g.marks != null && (g.marks === m || g.original === m)) { seen.add(roll); return { errors: ['These marks are already in'], dup: true, data: { ...r, registration_id: g.id, value: m, dup: true } as Record<string, any> }; }
+  const errors: string[] = [], roll = (r.roll ?? '').toUpperCase(), g = ref.regs.get(roll), m = /^\d+(\.\d{1,2})?$/.test(r.marks ?? '') ? Number(r.marks) : NaN, p = /^([1-9]\d{0,3})(?:st|nd|rd|th)?$/i.exec(r.position ?? ''), place = p ? Number(p[1]) : null;
+  if (g && !seen.has(roll) && !Number.isNaN(m) && g.marks != null && (g.marks === m || g.original === m) && (r.position ? place === g.position : true)) { seen.add(roll); return { errors: ['These marks are already in'], dup: true, data: { ...r, registration_id: g.id, value: m, dup: true } as Record<string, any> }; }
   if (!roll) errors.push('Roll number is missing'); else if (!g) errors.push(`Roll number ${r.roll} is not registered`); if (roll && seen.has(roll)) errors.push(`Roll number ${r.roll} is repeated in the file`); seen.add(roll);
   if (Number.isNaN(m)) errors.push(r.marks ? `Marks "${r.marks}" is not valid` : 'Marks are missing'); else if (g && m > g.max) errors.push(`Marks ${m} are above the maximum ${g.max} for ${g.level}`);
-  return { errors, dup: false, data: { ...r, registration_id: g?.id ?? null, value: Number.isNaN(m) ? null : m, ...(g?.marks != null && { was: g.marks }) } as Record<string, any> };
+  if (r.position && !place && !/^(-|–|—|unassigned|none)$/i.test(r.position)) errors.push(`Position "${r.position}" is not valid`);
+  return { errors, dup: false, data: { ...r, place, registration_id: g?.id ?? null, value: Number.isNaN(m) ? null : m, ...(g?.marks != null && { was: g.marks }), ...(g?.marks != null && g.published && { live: true }) } as Record<string, any> };
 }
 
 /** The rows of an uploaded list, by our own column keys. Column order, extra columns and capital letters do not matter. */
@@ -75,9 +76,10 @@ export async function previewImport(ctx: Ctx, championship: string, kind: Kind, 
   return db(ctx, async (tx) => {
     const seen = new Set<string>(); let rows: { errors: string[]; data: any }[];
     if (kind === 'students') { const rolls = raw.map((r) => r.roll!.toUpperCase()).filter(Boolean);
-      const ref: StudentRef = { ...(await known(tx, championship)), onlyCentre: isCentre(ctx.role) ? ctx.centreId : null, centres: codeMap(await tx.centres.findMany()), levels: new Map((await tx.levels.findMany({ where: { championship_id: championship } })).map((l) => [levelKey(l.code), l.id])), shifts: new Map((await tx.shifts.findMany()).map((s) => [shiftKey(s.name), s.id])), taken: new Set((await tx.$queryRaw<{ r: string }[]>`select taken_rolls(${championship}::uuid, ${rolls}::text[]) as r`).map((x) => x.r)) };
+      const ref: StudentRef = { ...(await known(tx, championship)), onlyCentre: isCentre(ctx.role) ? ctx.centreId : null, centres: codeMap(await tx.centres.findMany({ where: await partOf(tx, championship) })), outside: codeMap(await tx.centres.findMany()), levels: new Map((await tx.levels.findMany({ where: { championship_id: championship } })).map((l) => [levelKey(l.code), l.id])), shifts: new Map((await tx.shifts.findMany()).map((s) => [shiftKey(s.name), s.id])), taken: new Set((await tx.$queryRaw<{ r: string }[]>`select taken_rolls(${championship}::uuid, ${rolls}::text[]) as r`).map((x) => x.r)) };
       rows = raw.map((r) => checkStudent(r, ref, seen));
-    } else { const ref: MarksRef = { regs: new Map((await tx.$queryRaw<any[]>`select upper(g.roll_no) as roll, g.id, l.max_marks::float as max, l.code as level, s.marks::float as marks, s.original_marks::float as original from registrations g join levels l on l.id = g.level_id left join results s on s.registration_id = g.id and s.deleted_at is null where g.championship_id = ${championship}::uuid and g.deleted_at is null`).map((r) => [r.roll, r])) }; rows = raw.map((r) => checkMarks(r, ref, seen)); }
+    } else { const ref: MarksRef = { regs: new Map((await tx.$queryRaw<any[]>`select upper(g.roll_no) as roll, g.id, l.max_marks::float as max, l.code as level, s.marks::float as marks, s.original_marks::float as original, s.position, s.published_at is not null as published from registrations g join levels l on l.id = g.level_id left join results s on s.registration_id = g.id and s.deleted_at is null where g.championship_id = ${championship}::uuid and g.deleted_at is null`).map((r) => [r.roll, r])) }; rows = raw.map((r) => checkMarks(r, ref, seen)); }
+    if (rows.some((r) => r.data.place)) need(ctx, 'position.override');
     const b = await tx.import_batches.create({ data: { org_id: ctx.org.id, championship_id: championship, kind, filename: filename.slice(0, 120), total_rows: rows.length, error_rows: rows.filter((r) => r.errors.length).length, created_by: ctx.userId } });
     for (let i = 0; i < rows.length; i += 2000) await tx.import_rows.createMany({ data: rows.slice(i, i + 2000).map((r, k) => ({ org_id: ctx.org.id, batch_id: b.id, row_no: i + k + 2, data: r.data, errors: r.errors })) });
     return b.id;
@@ -110,10 +112,12 @@ async function commitStudents(tx: Tx, ctx: Ctx, b: any, rows: { id: string; d: a
 }
 async function commitMarks(tx: Tx, ctx: Ctx, b: any, rows: { id: string; d: any }[]) {
   const old = new Map((await tx.results.findMany({ where: { championship_id: b.championship_id } })).map((r) => [r.registration_id, r]));
-  const load = rows.map((r) => { const o = old.get(r.d.registration_id); return { id: r.id, reg: r.d.registration_id, marks: r.d.value, undo: { registration_id: r.d.registration_id, before: o && !o.deleted_at ? { marks: Number(o.marks), original_marks: Number(o.original_marks), adjust_reason: o.adjust_reason, source: o.source, external_ref: o.external_ref, position: o.position, position_source: o.position_source, override_reason: o.override_reason } : null, after: r.d.value } }; }), json = JSON.stringify(load);
+  const load = rows.map((r) => { const o = old.get(r.d.registration_id); return { id: r.id, reg: r.d.registration_id, marks: r.d.value, place: r.d.place ?? null, undo: { registration_id: r.d.registration_id, before: o && !o.deleted_at ? { marks: Number(o.marks), original_marks: Number(o.original_marks), adjust_reason: o.adjust_reason, source: o.source, external_ref: o.external_ref, position: o.position, position_source: o.position_source, override_reason: o.override_reason } : null, after: r.d.value } }; }), json = JSON.stringify(load);
   await tx.$executeRaw`insert into results (org_id, championship_id, registration_id, marks, original_marks, source) select ${ctx.org.id}::uuid, ${b.championship_id}::uuid, x.reg, x.marks, x.marks, 'import' from jsonb_to_recordset(${json}::jsonb) as x(reg uuid, marks numeric)
     on conflict (registration_id) do update set marks = excluded.marks, original_marks = excluded.marks, adjust_reason = null, source = 'import', external_ref = null, deleted_at = null, updated_at = now()`;
-  await tx.$executeRaw`update import_rows r set undo = x.undo from jsonb_to_recordset(${json}::jsonb) as x(id uuid, undo jsonb) where r.id = x.id`; await recompute(tx, b.championship_id, null); return load.length;
+  await tx.$executeRaw`update import_rows r set undo = x.undo from jsonb_to_recordset(${json}::jsonb) as x(id uuid, undo jsonb) where r.id = x.id`; await recompute(tx, b.championship_id, null);
+  // Positions decided elsewhere come along. Where our own ranking agrees they stay automatic; where it differs they are kept as set by hand.
+  await tx.$executeRaw`update results s set position = x.place, position_source = 'manual', override_reason = ${`From the file ${b.filename}`.slice(0, 200)}, updated_at = now() from jsonb_to_recordset(${json}::jsonb) as x(reg uuid, place int) where s.registration_id = x.reg and x.place is not null and (s.position is distinct from x.place or s.position_source = 'manual')`; return load.length;
 }
 /** Puts everything back as it was. Rows someone changed after the import are left alone and counted. */
 export async function rollbackImport(ctx: Ctx, id: string) {
@@ -123,7 +127,7 @@ export async function rollbackImport(ctx: Ctx, id: string) {
     if (b.kind === 'students') { const ids = undo.map((u) => u.registration_id), withMarks = new Set((await tx.results.findMany({ where: { registration_id: { in: ids }, deleted_at: null }, select: { registration_id: true } })).map((r) => r.registration_id)), go = ids.filter((x: string) => !withMarks.has(x)); kept = withMarks.size;
       done = (await tx.registrations.updateMany({ where: { id: { in: go }, deleted_at: null }, data: { deleted_at: new Date(), status: 'archived' } })).count;
     } else { const now = new Map((await tx.results.findMany({ where: { registration_id: { in: undo.map((u) => u.registration_id) } } })).map((r) => [r.registration_id, r]));
-      for (const u of undo) { const r = now.get(u.registration_id); if (!r || r.source !== 'import' || Number(r.marks) !== u.after || r.adjust_reason || r.published_at) { kept++; continue; } await tx.results.update({ where: { id: r.id }, data: u.before ?? { deleted_at: new Date(), position: null } }); done++; } await recompute(tx, b.championship_id, null); }
+      for (const u of undo) { const r = now.get(u.registration_id); if (!r || r.source !== 'import' || Number(r.marks) !== u.after || r.adjust_reason || r.published_at) { kept++; continue; } await tx.results.update({ where: { id: r.id }, data: u.before ?? { deleted_at: new Date(), position: null, position_source: 'computed', override_reason: null } }); done++; } await recompute(tx, b.championship_id, null); }
     await tx.import_batches.update({ where: { id }, data: { status: 'rolled_back' } }); await audit(tx, ctx, 'import.undone', 'import', id, { done, kept }); return { done, kept };
   }, 180_000);
 }

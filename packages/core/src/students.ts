@@ -35,7 +35,7 @@ async function nextRolls(tx: Tx, ctx: Ctx, championship: string, count: number, 
   while (out.length < count) { const r = formatRoll(ctx.org.roll_pattern, ++n); if (!taken.has(r.toUpperCase())) out.push(r); }
   return out;
 }
-const rollTaken = (roll?: string) => (e: any): never => { if (e?.code === 'P2002' || /registrations_roll_live|duplicate key/i.test(String(e?.message))) throw new AppError(`Roll number ${roll ?? ''} is already used in this championship.`); throw e; };
+const rollTaken = (roll?: string) => (e: any): never => { if (/does not take part/.test(String(e?.message))) throw new AppError('This centre does not take part in this championship.'); if (e?.code === 'P2002' || /registrations_roll_live|duplicate key/i.test(String(e?.message))) throw new AppError(`Roll number ${roll ?? ''} is already used in this championship.`); throw e; };
 
 export async function addStudent(ctx: Ctx, championship: string, input: unknown) { need(ctx, 'students.edit'); const d = StudentIn.parse(input);
   if (isCentre(ctx.role)) d.centre_id = ctx.centreId!;
@@ -67,4 +67,20 @@ export const archiveStudent = (ctx: Ctx, id: string) => { need(ctx, 'students.ed
   if (g.result?.published_at && !g.result.deleted_at) throw new AppError('This student has a published result. Unpublish it first.');
   await tx.registrations.update({ where: { id }, data: { deleted_at: new Date(), status: 'archived' } }); await audit(tx, ctx, 'student.archived', 'registration', id);
   if (g.result && !isCentre(ctx.role)) await tx.$executeRaw`select recompute_positions(${g.championship_id}::uuid, ${g.level_id}::uuid)`; }); };
+/** Level, shift and position for many students in one go. All or nothing: one wrong row saves nothing. */
+export async function changeMany(ctx: Ctx, championship: string, input: unknown) { need(ctx, 'students.edit');
+  const d = z.object({ reason: z.string().trim().max(200).default(''), rows: z.array(z.object({ id: z.uuid(), level_id: z.uuid().optional(), shift_id: z.uuid().optional(), /** null: back to automatic */ position: z.number().int().min(1, 'The position starts at 1').max(9999).nullable().optional() })).min(1, 'Nothing was changed.').max(500) }).parse(input);
+  const placed = d.rows.some((r) => r.position !== undefined); if (placed) { need(ctx, 'position.override'); if (d.rows.some((r) => r.position) && d.reason.length < 3) throw new AppError('Write a short reason for the new positions.'); }
+  return db(ctx, async (tx) => {
+    const regs = new Map((await tx.registrations.findMany({ where: { id: { in: d.rows.map((r) => r.id) }, championship_id: championship, deleted_at: null }, include: { result: true, student: true } })).map((g) => [g.id, g])), levels = new Map((await tx.levels.findMany({ where: { championship_id: championship } })).map((l) => [l.id, l])), touched = new Set<string>(), steps: object[] = [];
+    for (const r of d.rows) { const g = regs.get(r.id); if (!g) throw new AppError('A student was not found. Load the page again.', 404); const who = `${g.student.name} (${g.roll_no})`, live = g.result && !g.result.deleted_at ? g.result : null;
+      if (r.level_id && r.level_id !== g.level_id) { const l = levels.get(r.level_id); if (!l) throw new AppError('This level is not part of the championship.'); if (live && Number(live.marks) > Number(l.max_marks)) throw new AppError(`${who} has ${live.marks} marks, but ${l.code} is out of ${l.max_marks}. Nothing was saved.`); touched.add(g.level_id); touched.add(r.level_id); }
+      if ((r.level_id && r.level_id !== g.level_id) || (r.shift_id && r.shift_id !== g.shift_id)) { await tx.registrations.update({ where: { id: r.id }, data: { ...(r.level_id && { level_id: r.level_id }), ...(r.shift_id && { shift_id: r.shift_id }) } }); touched.add(r.level_id ?? g.level_id); }
+      if (r.position !== undefined) { if (!live) throw new AppError(`${who} has no marks yet, so there is no position to change. Nothing was saved.`); await tx.results.update({ where: { id: live.id }, data: r.position === null ? { position_source: 'computed', override_reason: null } : { position: r.position, position_source: 'manual', override_reason: d.reason } }); touched.add(r.level_id ?? g.level_id); }
+      steps.push({ roll: g.roll_no, ...(r.level_id && { level: [levels.get(g.level_id)?.code ?? null, levels.get(r.level_id)?.code ?? null] }), ...(r.shift_id && { shift: [g.shift_id, r.shift_id] }), ...(r.position !== undefined && { position: [live0(g), r.position] }) }); }
+    for (const l of touched) await tx.$executeRaw`select recompute_positions(${championship}::uuid, ${l}::uuid)`;
+    await audit(tx, ctx, 'student.changed_many', 'championship', championship, { count: d.rows.length, reason: d.reason, steps });
+    if (placed) await notify(tx, ctx, { to: ADMINS, kind: 'marks', title: 'Positions set by hand', body: `${ctx.userName} changed ${d.rows.length} students${d.reason ? `: ${d.reason}` : ''}`, href: '/results', key: 'position.override' }); return d.rows.length;
+  }, 60_000); }
+const live0 = (g: { result: { position: number | null; deleted_at: Date | null } | null }) => (g.result && !g.result.deleted_at ? g.result.position : null);
 export { nextRolls };

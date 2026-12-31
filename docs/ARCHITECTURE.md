@@ -27,9 +27,18 @@
 
 - Every company's rows are separated by PostgreSQL row level security. The app signs in as `portal_app`, which cannot bypass it. Company, role, centre, zone and shift are set for each transaction.
 - Marks keep the original value, the adjusted value, the reason and the person. The history cannot be edited by the app.
-- Ranking runs in one database function. A grade table decides the position; without one, highest marks rank first. A table for one shift wins over the general one. Positions set by hand stay.
+- Ranking runs in one database function. Each level ranks by its grade table or by highest marks (Championship page). By marks, places count within a shift and students with the same marks share a place. A table for one shift wins over the general one. Positions set by hand stay.
+- Two scopes: championship results belong to the head office; a centre sees only its own students, results and rank, and only after they are published. Class work (class, homework, daily and monthly papers) belongs to the centre and never changes championship results.
 - PINs are hashed. Five wrong tries lock the login for 15 minutes. People may choose any 4 digits, easy ones too. Four digits remain weak by nature, so organisers should remove unused logins.
-- A reading is accepted without a person only at 99% certainty and with no doubt flags. Everything else goes to Check.
+- Handwriting counts without a person only when it is clear, and is either the right answer or wrong in every digit. Everything else goes to Check, also when two pictures of the same answer disagree. What a person decided is never overwritten.
+
+## Papers that were not printed here
+
+- A paper without codes is recognised by its printed sums (`app/paper.py` finds the tables, `src/own.ts` matches them). It is set up once, from the first copy; the sums are read and added up, and only unclear ones are shown.
+- Pictures may show any part of a sheet, from any side, in any order. Each picture adds the answers it shows. A copy is complete when every question is in. Tables cut by the edge of the picture count for the columns that are whole. Sheets lying below or beside are left out.
+- If the answers of a picture contradict the copy scanned just before, it is held back as the next student's sheet, together with the pictures after it.
+- The camera takes pictures by itself while the phone is held still over something new. This can be switched off; a tap always works.
+- Printed digits have their own small model, `models/printed.npz`. Train it again with `training/train_printed.py`. Handwriting uses the ONNX model. Neither is trained on pupils' sheets.
 
 ## Different from the original specifications
 
@@ -40,6 +49,6 @@
 
 ## Not built yet
 
-SMS, WhatsApp and real email sending (notifications appear in the app only), phone push notifications, OTP, import from an older system, S3 or R2 picture storage, reading worksheets that were not printed by MathScan, error monitoring.
+SMS, WhatsApp and real email sending (notifications appear in the app only), phone push notifications, OTP, S3 or R2 picture storage, reading the name or roll number written by hand on a cover page, papers that are not tables of column sums, error monitoring.
 
 An examiner limited to one shift can open scanned sheets of other shifts in MathScan, but cannot save marks for them.

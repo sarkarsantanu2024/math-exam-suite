@@ -17,21 +17,22 @@ export async function importCentres(ctx: Ctx, filename: string, file: Uint8Array
   for (const r of raw) if (/^\d+$/.test(r.code!) && r.code!.length < wide) { r.code = r.code!.padStart(wide, '0'); padded++; }
   return db(ctx, async (tx) => {
     const zones = await tx.zones.findMany(), zoneBy = new Map(zones.map((x) => [levelKey(x.name), x])), fallback = zones.find((x) => x.id === o.zone), shifts = new Map((await tx.shifts.findMany()).map((s) => [shiftKey(s.name), s.id])), have = new Map((await tx.centres.findMany()).map((c) => [c.code.toUpperCase(), c])), zoneName = new Map(zones.map((x) => [x.id, x.name]));
-    const bad: { row: number; code: string; name: string; errors: string[] }[] = [], add: any[] = [], change: { id: string; code: string; name: string; zone_id: string; from: string; to: string }[] = [], seen = new Set<string>(); let same = 0, noZone = 0;
+    const bad: { row: number; code: string; name: string; errors: string[] }[] = [], add: any[] = [], change: { id: string; code: string; name: string; zone_id: string; from: string; to: string }[] = [], reach: { id: string; contact_person?: string; phone?: string; email?: string }[] = [], seen = new Set<string>(); let same = 0, noZone = 0;
     raw.forEach((r, i) => { const errors: string[] = [], code = r.code!, key = code.toUpperCase(), old = have.get(key), zone = r.zone ? zoneBy.get(levelKey(r.zone)) : (fallback ?? (old && zones.find((x) => x.id === old.zone_id))), shift = r.shift ? shifts.get(shiftKey(r.shift)) : null, kind = r.kind ? Object.keys(CENTRE_KINDS).find((k) => k === r.kind!.toLowerCase()) : 'centre';
       if (r.name!.length < 2) errors.push('Centre name is missing'); else if (r.name!.length > 100) errors.push('Centre name is longer than 100 letters');
       if (!code) errors.push('Centre code is missing'); else if (code.length > 12) errors.push('Centre code is longer than 12 letters'); else if (seen.has(key)) errors.push(`Centre code ${code} is repeated in the file`); seen.add(key);
       if (!zone) { if (r.zone) errors.push(`Zone ${r.zone} is not in Setup`); else { errors.push('Zone is empty'); noZone++; } }
       if (shift === undefined) errors.push(`Shift ${r.shift} is not known`); if (!kind) errors.push(`Type ${r.kind} is not known`); if (r.email && !z.email().safeParse(r.email).success) errors.push(`Email ${r.email} is not valid`);
       if (errors.length) { bad.push({ row: i + 2, code, name: r.name!, errors }); return; }
-      if (old) { if (old.name === r.name && old.zone_id === zone!.id) same++; else change.push({ id: old.id, code: old.code, name: r.name!, zone_id: zone!.id, from: `${old.name}, ${zoneName.get(old.zone_id)}`, to: `${r.name}, ${zone!.name}` }); return; }
+      if (old) { const more = { ...(!old.contact_person && r.contact && { contact_person: r.contact.slice(0, 80) }), ...(!old.phone && r.phone && { phone: r.phone.slice(0, 20) }), ...(!old.email && r.email && { email: r.email }) }; /* fills empty places only */ if (Object.keys(more).length) reach.push({ id: old.id, ...more }); if (old.name === r.name && old.zone_id === zone!.id) same++; else change.push({ id: old.id, code: old.code, name: r.name!, zone_id: zone!.id, from: `${old.name}, ${zoneName.get(old.zone_id)}`, to: `${r.name}, ${zone!.name}` }); return; }
       add.push({ org_id: ctx.org.id, code, name: r.name, kind, zone_id: zone!.id, shift_id: shift, contact_person: r.contact!.slice(0, 80) || null, phone: r.phone!.slice(0, 20) || null, email: r.email || null, address: r.address!.slice(0, 300) || null }); });
     let updated = 0;
-    if (o.save) { if (!add.length && !(o.update && change.length)) throw new AppError('There is nothing new to save in this file.');
+    if (o.save) { if (!add.length && !reach.length && !(o.update && change.length)) throw new AppError('There is nothing new to save in this file.');
       if (add.length) await tx.centres.createMany({ data: add });
       if (o.update) for (const c of change) { await tx.centres.update({ where: { id: c.id }, data: { name: c.name, zone_id: c.zone_id } }); updated++; }
+      for (const { id, ...data } of reach) await tx.centres.update({ where: { id }, data });
       await audit(tx, ctx, 'import.centres', 'centre', null, { file: filename.slice(0, 120), added: add.length, updated }); }
-    return { total: raw.length, add: add.length, sample: add.slice(0, 5).map((c) => ({ code: c.code as string, name: c.name as string, zone: zoneName.get(c.zone_id)! })), change: change.map(({ code, from, to }) => ({ code, from, to })), same, bad, noZone, padded, updated, saved: !!o.save };
+    return { total: raw.length, add: add.length, sample: add.slice(0, 5).map((c) => ({ code: c.code as string, name: c.name as string, zone: zoneName.get(c.zone_id)! })), /** centres already there that get a contact, phone or email they did not have */ reach: reach.length, change: change.map(({ code, from, to }) => ({ code, from, to })), same, bad, noZone, padded, updated, saved: !!o.save };
   }, 60_000).catch((e: any) => { if (e?.code === 'P2002' || /duplicate key/i.test(String(e?.message))) throw new AppError('One of these centre codes was added in the meantime. Check the file again.'); throw e; });
 }
 export type CentreImportResult = Awaited<ReturnType<typeof importCentres>>;

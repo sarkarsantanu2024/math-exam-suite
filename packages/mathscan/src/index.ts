@@ -8,7 +8,7 @@ export * from './types';
 export { databaseStorage, diskStorage, httpOcr, PageProblem } from './server/providers';
 export { canonical, classify, evaluate, fitsBoxes, total } from './evaluate';
 export { OWN } from './server/service';
-export { bandsProblem, fitBands, gradeOf, matchPaper, settle } from './own';
+export { bandsProblem, fitBands, gradeOf, join, matchPaper, settle } from './own';
 export { GENERATORS, generate } from './generate';
 export { place, parseCode, qrPlain, qrStudent, qrText } from './layout';
 

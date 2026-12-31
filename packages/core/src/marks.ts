@@ -4,10 +4,13 @@ import { checkBands, ordinal, positionFor, type Band } from './grades';
 import { ADMINS, notify } from './notify';
 
 const Marks = z.coerce.number('Enter the marks').min(0, 'Marks cannot be negative').max(10000).multipleOf(0.01, 'Use at most two decimals');
+const Place = z.union([z.literal('').transform(() => undefined), z.coerce.number('Enter the position as a number').int().min(1, 'The position starts at 1').max(9999)]);
 const Reason = z.string().trim().min(3, 'Write a short reason').max(200);
 const tooHigh = (e: any): never => { const m = /Marks [\d.]+ are above the maximum [\d.]+ for level [^\n"\\`]+/.exec(String(e?.message) + JSON.stringify(e?.meta ?? '')); if (m) throw new AppError(m[0]); throw e; };
 export const recompute = async (tx: Tx, championship: string, level: string | null, force = false) => (await tx.$queryRaw<{ n: number }[]>`select recompute_positions(${championship}::uuid, ${level}::uuid, ${force}) as n`)[0]!.n;
 
+/** A position given by a person. When ranking comes to the same one, it simply stays automatic. */
+async function place(tx: Tx, result: string, position: number, reason: string) { const r = await tx.results.findUniqueOrThrow({ where: { id: result } }); if (r.position_source === 'manual' || r.position !== position) await tx.results.update({ where: { id: result }, data: { position, position_source: 'manual', override_reason: reason } }); }
 /** The single way marks get in: typed, imported, or sent by a plugged module. Positions follow at once. */
 export async function writeMarks(tx: Tx, ctx: Ctx, registrationId: string, marks: number, source: 'manual' | 'import' | 'external', externalRef: string | null = null) {
   const g = await tx.registrations.findFirst({ where: { id: registrationId, deleted_at: null } }); if (!g) throw new AppError('Student was not found, or is outside your shifts.', 404);
@@ -16,8 +19,8 @@ export async function writeMarks(tx: Tx, ctx: Ctx, registrationId: string, marks
   return { result: r, level: g.level_id, championship: g.championship_id };
 }
 export async function enterMarks(ctx: Ctx, input: unknown) { need(ctx, 'marks.enter');
-  const d = z.object({ registration_id: z.uuid(), marks: Marks }).parse(input);
-  return db(ctx, async (tx) => { const before = await tx.results.findUnique({ where: { registration_id: d.registration_id } }); const w = await writeMarks(tx, ctx, d.registration_id, d.marks, 'manual'); await recompute(tx, w.championship, w.level); await audit(tx, ctx, 'marks.entered', 'result', w.result.id, { from: before && !before.deleted_at ? Number(before.marks) : null, to: d.marks }); const r = await tx.results.findUniqueOrThrow({ where: { id: w.result.id } }); return { position: r.position }; }).catch(tooHigh); }
+  const d = z.object({ registration_id: z.uuid(), marks: Marks, /** given by hand, for results decided elsewhere */ position: Place.optional() }).parse(input); if (d.position) need(ctx, 'position.override');
+  return db(ctx, async (tx) => { const before = await tx.results.findUnique({ where: { registration_id: d.registration_id } }); const w = await writeMarks(tx, ctx, d.registration_id, d.marks, 'manual'); await recompute(tx, w.championship, w.level); if (d.position) await place(tx, w.result.id, d.position, 'Entered with the marks'); await audit(tx, ctx, 'marks.entered', 'result', w.result.id, { from: before && !before.deleted_at ? Number(before.marks) : null, to: d.marks, ...(d.position && { position: d.position }) }); const r = await tx.results.findUniqueOrThrow({ where: { id: w.result.id } }); return { position: r.position }; }).catch(tooHigh); }
 export const removeMarks = (ctx: Ctx, registrationId: string) => { need(ctx, 'marks.enter'); return db(ctx, async (tx) => {
   const r = await tx.results.findUniqueOrThrow({ where: { registration_id: registrationId }, include: { registration: true } }); if (r.published_at) throw new AppError('This result is published. Unpublish it first.');
   await tx.results.update({ where: { id: r.id }, data: { deleted_at: new Date(), position: null, position_source: 'computed', override_reason: null } }); await recompute(tx, r.championship_id, r.registration.level_id); await audit(tx, ctx, 'marks.removed', 'result', r.id, { marks: Number(r.marks) }); }); };
@@ -45,12 +48,12 @@ export const revertAdjust = (ctx: Ctx, championship: string, level: string, regi
   await recompute(tx, championship, level); await audit(tx, ctx, 'marks.adjustment_removed', 'level', level, { students: n, registrationId }); return n; }); };
 
 // ---- grade tables ----
-export type GradeSet = { shift_id: string | null; levels: { id: string; code: string; max: number }[]; bands: Band[] };
+export type GradeSet = { /** marks: positions go by highest marks, and the table only grades class copies */ rank_by: string; shift_id: string | null; levels: { id: string; code: string; max: number }[]; bands: Band[] };
 /** Levels with an identical table are shown as one card, like the printed "LEVEL 4 & LEVEL 5" sheet. */
 export const gradeSets = (ctx: Ctx, championship: string): Promise<GradeSet[]> => db(ctx, async (tx) => {
   const rows = await tx.grade_bands.findMany({ where: { championship_id: championship }, include: { level: true }, orderBy: [{ level: { sort_order: 'asc' } }, { position: 'asc' }] });
   const per = Map.groupBy(rows, (r) => `${r.level_id}|${r.shift_id ?? ''}`), out = new Map<string, GradeSet>();
-  for (const list of per.values()) { const bands = list.map((b) => ({ position: b.position, min: Number(b.min_marks), max: Number(b.max_marks) })), f = list[0]!, key = JSON.stringify([f.shift_id, Number(f.level.max_marks), bands]); const s = out.get(key) ?? { shift_id: f.shift_id, levels: [], bands }; s.levels.push({ id: f.level.id, code: f.level.code, max: Number(f.level.max_marks) }); out.set(key, s); }
+  for (const list of per.values()) { const bands = list.map((b) => ({ position: b.position, min: Number(b.min_marks), max: Number(b.max_marks) })), f = list[0]!, key = JSON.stringify([f.shift_id, Number(f.level.max_marks), f.level.rank_by, bands]); const s = out.get(key) ?? { rank_by: f.level.rank_by, shift_id: f.shift_id, levels: [], bands }; s.levels.push({ id: f.level.id, code: f.level.code, max: Number(f.level.max_marks) }); out.set(key, s); }
   return [...out.values()];
 });
 const GradeIn = z.object({ championship: z.uuid(), levels: z.array(z.uuid()).min(1, 'Choose at least one level'), shift: z.uuid().nullable(), bands: z.array(z.object({ position: z.number().int().min(1).max(99), min: z.number(), max: z.number() })) });
@@ -70,6 +73,8 @@ export async function saveGrades(ctx: Ctx, input: unknown) { need(ctx, 'grades.m
     await notify(tx, ctx, { to: [...ADMINS, 'examiner'], kind: 'grades', title: `Grade table changed: ${names}`, body: `${ctx.userName} set ${d.bands.map((b) => `${ordinal(b.position)} ${b.min}-${b.max}`).join(', ')}. ${changed} positions changed.`, href: '/grades' }); return { changed };
   }, 60_000); }
 export const removeGrades = (ctx: Ctx, championship: string, levels: string[], shift: string | null) => { need(ctx, 'grades.manage'); need(ctx, 'setup.manage'); return db(ctx, async (tx) => { await tx.grade_bands.deleteMany({ where: { championship_id: championship, level_id: { in: levels }, shift_id: shift } }); for (const l of levels) await recompute(tx, championship, l); await audit(tx, ctx, 'grades.removed', 'championship', championship, { levels, shift }); }); };
+/** How a level finds its positions: by its grade table, or by highest marks. The table is kept either way. */
+export const setRankBy = (ctx: Ctx, championship: string, levels: string[], by: 'table' | 'marks') => { need(ctx, 'ranking.run'); need(ctx, 'setup.manage'); const rank_by = z.enum(['table', 'marks']).parse(by); return db(ctx, async (tx) => { await tx.levels.updateMany({ where: { id: { in: levels }, championship_id: championship }, data: { rank_by } }); let n = 0; for (const l of levels) n += await recompute(tx, championship, l); await audit(tx, ctx, 'ranking.rule', 'championship', championship, { levels, rank_by, changed: n }); return n; }, 60_000); };
 export const setRankingRule = (ctx: Ctx, championship: string, input: unknown) => { need(ctx, 'ranking.run'); need(ctx, 'setup.manage'); const rule = z.object({ type: z.enum(['strict', 'dense']), scope: z.enum(['championship', 'shift']) }).parse(input); return db(ctx, async (tx) => { await tx.championships.update({ where: { id: championship }, data: { ranking_rule: rule } }); const n = await recompute(tx, championship, null); await audit(tx, ctx, 'ranking.rule', 'championship', championship, { ...rule, changed: n }); return n; }, 60_000); };
 
 // ---- positions and publishing ----

@@ -23,4 +23,10 @@ export function checkBands(bands: Band[], maxMarks: number): { errors: string[];
   }
   return { errors, warnings };
 }
+/** The same table for a paper with other full marks: 128-130 out of 130 becomes 79-80 out of 80. Ranges too small to survive are left out. */
+export function fitBands(bands: Band[], from: number, to: number): Band[] {
+  const out: Band[] = []; let top = to; if (from === to) return bands;
+  for (const b of [...bands].sort((x, y) => y.min - x.min)) { const min = Math.round((b.min * to) / from); if (min > top || min < 1) continue; out.push({ position: out.length + 1, min, max: top }); top = min - 1; }
+  return out;
+}
 export const positionFor = (marks: number, bands: Band[]) => bands.filter((b) => marks >= b.min && marks <= b.max).sort((a, b) => a.position - b.position)[0]?.position ?? null;

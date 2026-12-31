@@ -1,0 +1,38 @@
+import { z } from 'zod';
+import { AppError, audit, db, need, Prisma, type Ctx, type Tx } from './db';
+import { readRows, type ImportCol } from './imports';
+import { isCentre } from './permissions';
+import { levelKey } from './setup';
+import { tablesXlsx } from '@nexvora/print';
+
+/** The class register: everyone who is taught at a centre, with or without a championship. Copies are checked against it. */
+export type Pupil = { id: string; name: string; code: string | null; level: string | null; guardian_name: string | null; guardian_phone: string | null; centre_id: string; centre: string; /** registered for a championship by the head office, so only the head office changes the record */ fixed: boolean };
+const text = (max: number) => z.string().trim().max(max).optional().transform((v) => v || null);
+const PupilIn = z.object({ name: z.string().trim().min(2, 'Enter the name').max(100), class_code: text(20), class_level: text(40), guardian_name: text(100), guardian_phone: text(20), centre_id: z.union([z.uuid(), z.literal('')]).optional() });
+/** The centre of the person, or the one they chose, or the only one there is. */
+async function home(tx: Tx, ctx: Ctx, want?: string) { if (isCentre(ctx.role)) return ctx.centreId!; const cs = await tx.centres.findMany({ where: { status: 'active', demo: false, ...(want ? { id: want } : {}) }, take: 2 }); if (cs.length !== 1) throw new AppError('Choose the centre.'); return cs[0]!.id; }
+
+/** A company that is a single centre: it works on its own class, championships are extra. */
+export const oneCentre = (ctx: Ctx) => db(ctx, async (tx) => (await tx.centres.count({ where: { demo: false, status: { not: 'inactive' } } })) === 1);
+export const listPupils = (ctx: Ctx, f: { q?: string; level?: string; centre?: string }, page = 1, size = 50) => { need(ctx, 'class.manage'); const level = f.level ? levelKey(f.level) : null;
+  const from = Prisma.sql`from students t join centres c on c.id = t.home_centre_id left join lateral (select g.roll_no, l.code from registrations g join levels l on l.id = g.level_id where g.student_id = t.id and g.deleted_at is null order by g.created_at desc limit 1) r on true
+    where t.deleted_at is null and (r.roll_no is not null or not student_registered(t.id)) and (${ctx.centreId}::uuid is null or t.home_centre_id = ${ctx.centreId}::uuid) and (${f.centre || null}::uuid is null or t.home_centre_id = ${f.centre || null}::uuid) and (${level}::text is null or lower(regexp_replace(coalesce(t.class_level, r.code, ''), '[^[:alnum:]]', '', 'g')) = ${level}) and (${f.q || null}::text is null or t.name ilike '%' || ${f.q || null} || '%' or coalesce(t.class_code, r.roll_no, '') ilike '%' || ${f.q || null} || '%')`;
+  return db(ctx, async (tx) => ({ total: (await tx.$queryRaw<{ n: number }[]>`select count(*)::int as n ${from}`)[0]!.n,
+    rows: await tx.$queryRaw<Pupil[]>`select t.id, t.name, coalesce(t.class_code, r.roll_no) as code, coalesce(t.class_level, r.code) as level, t.guardian_name, t.guardian_phone, c.id as centre_id, c.code || ' ' || c.name as centre, student_registered(t.id) as fixed ${from} order by t.name, t.id limit ${size} offset ${(page - 1) * size}` })); };
+export const savePupil = (ctx: Ctx, id: string | null, input: unknown) => { need(ctx, 'class.manage'); const { centre_id, ...d } = PupilIn.parse(input); return db(ctx, async (tx) => {
+  if (!id) { const t = await tx.students.create({ data: { ...d, org_id: ctx.org.id, home_centre_id: await home(tx, ctx, centre_id || undefined) } }); await audit(tx, ctx, 'class.student_added', 'student', t.id); return; }
+  await own(tx, id); await tx.students.update({ where: { id }, data: d }); await audit(tx, ctx, 'class.student_updated', 'student', id); }); };
+async function own(tx: Tx, id: string) { const [r] = await tx.$queryRaw<{ fixed: boolean }[]>`select student_registered(id) as fixed from students where id = ${id}::uuid and deleted_at is null`; if (!r) throw new AppError('Student was not found.', 404); if (r.fixed) throw new AppError('This student is registered for a championship. The head office changes that record.'); }
+export const removePupil = (ctx: Ctx, id: string) => { need(ctx, 'class.manage'); return db(ctx, async (tx) => { await own(tx, id); await tx.students.update({ where: { id }, data: { deleted_at: new Date() } }); await audit(tx, ctx, 'class.student_removed', 'student', id); }); };
+
+const COLS: ImportCol[] = [{ key: 'name', label: 'Student name', names: ['name', 'studentname', 'student'], required: true, sample: 'Riya Sen' }, { key: 'code', label: 'Roll no', names: ['rollno', 'roll', 'rollnumber', 'code', 'studentcode'], sample: '12' }, { key: 'level', label: 'Level', names: ['level', 'class'], sample: 'L - 2' }, { key: 'guardian', label: 'Guardian name', names: ['guardianname', 'guardian', 'parent', 'fathername'], sample: 'A. Sen' }, { key: 'phone', label: 'Guardian phone', names: ['guardianphone', 'phone', 'mobile'], sample: '9800000000' }];
+export const classTemplate = () => tablesXlsx([{ title: 'My students', columns: COLS, rows: [Object.fromEntries(COLS.map((c) => [c.key, c.sample]))] }]);
+/** A list for the class register. Someone already there (same name, and roll number or level) is not added twice, so the same file can be uploaded again. */
+export async function importPupils(ctx: Ctx, filename: string, file: Uint8Array, centre?: string): Promise<{ added: number; already: number; bad: { row: number; why: string }[] }> { need(ctx, 'class.manage');
+  const raw = await readRows(COLS, filename, file), plain = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  return db(ctx, async (tx) => { const at = await home(tx, ctx, centre); await tx.$executeRaw`select pg_advisory_xact_lock(hashtext(${'class' + at}))`; const levels = new Map((await tx.master_levels.findMany()).map((l) => [levelKey(l.code), l.code])), seen = new Set<string>(), bad: { row: number; why: string }[] = [], add: Prisma.studentsCreateManyInput[] = []; let already = 0;
+    const keys = (name: string, code: string | null, level: string | null) => (code ? [`${plain(name)}|c${plain(code)}`] : [`${plain(name)}|l${plain(level)}`]);
+    for (const p of await tx.$queryRaw<{ name: string; code: string | null; level: string | null }[]>`select t.name, coalesce(t.class_code, r.roll_no) as code, coalesce(t.class_level, r.code) as level from students t left join lateral (select g.roll_no, l.code from registrations g join levels l on l.id = g.level_id where g.student_id = t.id and g.deleted_at is null order by g.created_at desc limit 1) r on true where t.home_centre_id = ${at}::uuid and t.deleted_at is null and (r.roll_no is not null or not student_registered(t.id))`) for (const k of [...keys(p.name, p.code, p.level), ...keys(p.name, null, p.level)]) seen.add(k);
+    raw.forEach((r, i) => { const name = r.name!.trim(); if (name.length < 2) { bad.push({ row: i + 2, why: 'Name is missing' }); return; } const level = r.level ? levels.get(levelKey(r.level)) ?? r.level.slice(0, 40) : null, ks = keys(name, r.code || null, level); if (ks.some((k) => seen.has(k))) { already++; return; } ks.forEach((k) => seen.add(k));
+      add.push({ org_id: ctx.org.id, home_centre_id: at, name: name.slice(0, 100), class_code: r.code?.slice(0, 20) || null, class_level: level, guardian_name: r.guardian?.slice(0, 100) || null, guardian_phone: r.phone?.slice(0, 20) || null }); });
+    for (let i = 0; i < add.length; i += 2000) await tx.students.createMany({ data: add.slice(i, i + 2000) }); if (add.length) await audit(tx, ctx, 'class.imported', 'centre', at, { file: filename.slice(0, 120), added: add.length }); return { added: add.length, already, bad: bad.slice(0, 50) }; }, 60_000); }

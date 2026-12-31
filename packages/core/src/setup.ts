@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { AppError, audit, db, dbUser, need, type Ctx, type Org } from './db';
+import { AppError, audit, db, dbUser, need, type Ctx, type Org, type Tx } from './db';
+import { fitBands } from './grades';
 import type { Role } from './permissions';
 
 export const LEGACY_ZONES = ['East Bardhaman', 'West Bardhaman', 'Kolkata', 'Howrah', 'Direct', 'Hooghly', 'South 24 Parganas', 'North 24 Parganas', 'Murshidabad', 'East Medinipur', 'West Medinipur', 'Nadia', 'Birbhum', 'Bankura & Purulia', 'North Bengal', 'Bihar', 'Jharkhand', 'Odisha'];
@@ -40,30 +41,50 @@ export const updateOrg = (ctx: Ctx, input: unknown) => { need(ctx, 'org.manage')
 
 // ---- championships ----
 export const listChampionships = (ctx: Ctx) => db(ctx, (tx) => tx.championships.findMany({ where: { deleted_at: null }, orderBy: [{ demo: 'asc' }, { year: 'desc' }, { created_at: 'desc' }], include: { _count: { select: { registrations: { where: { deleted_at: null } }, levels: true } } } }));
-const ChampIn = z.object({ name: z.string().trim().min(2).max(100), year: z.coerce.number().int().min(2000).max(2100), venue: z.string().trim().max(160).optional(), event_date: z.string().optional(), copyFrom: z.string().optional() });
+export const STAGES = { district: 'District', zone: 'Zone', state: 'State', national: 'National', open: 'Open to all' } as const;
+export const SUBJECTS = { abacus: 'Abacus', vedic: 'Vedic maths', school: 'School maths', mixed: 'Abacus and Vedic maths' } as const;
+const ids = z.array(z.uuid()).max(2000).default([]), oneOf = <T extends object>(o: T) => z.union([z.enum(Object.keys(o) as [string]), z.literal('')]).nullish().transform((v) => v || null);
+const Who = { stage: oneOf(STAGES), subject: oneOf(SUBJECTS), zone_ids: ids, centre_ids: ids };
+const note = (max: number) => z.string().trim().max(max).nullish().transform((v) => v || null);
+/** Where it takes place and whom to call. */
+const Place = { venue: note(160), address: note(300), map_url: z.union([z.url({ protocol: /^https?$/, error: 'Paste the whole map link, starting with https://' }), z.literal('')]).nullish().transform((v) => v || null), contact_name: note(80), contact_phone: note(20), notes: note(600) };
+const ChampIn = z.object({ name: z.string().trim().min(2, 'Enter a name').max(100), year: z.coerce.number().int().min(2000).max(2100), ...Place, event_date: z.string().optional(), copyFrom: z.string().optional(), ...Who, /** Only these levels. Left out: every level in the company's list. */ levels: z.array(z.uuid()).optional(), max_marks: z.coerce.number().positive().max(10000).default(100) });
+/** Ids from the form, but only ones that belong to this company. */
+async function ownIds(tx: Tx, d: { zone_ids: string[]; centre_ids: string[] }) {
+  const z = d.zone_ids.length ? await tx.zones.count({ where: { id: { in: d.zone_ids } } }) : 0, c = d.centre_ids.length ? await tx.centres.count({ where: { id: { in: d.centre_ids } } }) : 0;
+  if (z !== new Set(d.zone_ids).size || c !== new Set(d.centre_ids).size) throw new AppError('A zone or centre was not found. Open the form again.');
+}
 export async function createChampionship(ctx: Ctx, input: unknown) { need(ctx, 'setup.manage'); const d = ChampIn.parse(input);
-  return db(ctx, async (tx) => {
-    const src = d.copyFrom ? await tx.championships.findUnique({ where: { id: d.copyFrom }, include: { levels: { include: { grade_bands: true } } } }) : null;
-    const h = await tx.championships.create({ data: { org_id: ctx.org.id, name: d.name, year: d.year, status: 'active', venue: d.venue || src?.venue, event_date: d.event_date ? new Date(d.event_date) : null, ranking_rule: (src?.ranking_rule as object) ?? { type: 'strict', scope: 'championship' } } });
+  if (d.levels && !d.levels.length && !d.copyFrom) throw new AppError('Choose at least one level.');
+  return db(ctx, async (tx) => { await ownIds(tx, d);
+    const src = d.copyFrom ? await tx.championships.findUnique({ where: { id: d.copyFrom }, include: { levels: { include: { grade_bands: true } } } }) : null, halls = src ? await tx.halls.findMany({ where: { championship_id: src.id } }) : [], newLevel = new Map<string, string>();
+    const h = await tx.championships.create({ data: { org_id: ctx.org.id, name: d.name, year: d.year, status: 'active', stage: d.stage, subject: d.subject, zone_ids: d.zone_ids, centre_ids: d.centre_ids, venue: d.venue ?? src?.venue, address: d.address ?? (d.venue ? null : src?.address), map_url: d.map_url ?? (d.venue ? null : src?.map_url), contact_name: d.contact_name ?? src?.contact_name, contact_phone: d.contact_phone ?? src?.contact_phone, notes: d.notes ?? src?.notes, event_date: d.event_date ? new Date(d.event_date) : null, ranking_rule: (src?.ranking_rule as object) ?? { type: 'strict', scope: 'championship' } } });
     if (src) for (const l of src.levels) { // levels, maximum marks and grade tables come along; students do not
-      const n = await tx.levels.create({ data: { org_id: ctx.org.id, championship_id: h.id, master_level_id: l.master_level_id, code: l.code, sort_order: l.sort_order, max_marks: l.max_marks } });
+      const n = await tx.levels.create({ data: { org_id: ctx.org.id, championship_id: h.id, master_level_id: l.master_level_id, code: l.code, sort_order: l.sort_order, max_marks: l.max_marks, rank_by: l.rank_by } }); newLevel.set(l.id, n.id);
       if (l.grade_bands.length) await tx.grade_bands.createMany({ data: l.grade_bands.map((b) => ({ org_id: ctx.org.id, championship_id: h.id, level_id: n.id, shift_id: b.shift_id, position: b.position, min_marks: b.min_marks, max_marks: b.max_marks })) });
     } else {
-      const ms = await tx.master_levels.findMany();
-      await tx.levels.createMany({ data: ms.map((m) => ({ org_id: ctx.org.id, championship_id: h.id, master_level_id: m.id, code: m.code, sort_order: m.sort_order, max_marks: 100 })) });
+      const ms = await tx.master_levels.findMany({ where: d.levels ? { id: { in: d.levels } } : {} });
+      await tx.levels.createMany({ data: ms.map((m) => ({ org_id: ctx.org.id, championship_id: h.id, master_level_id: m.id, code: m.code, sort_order: m.sort_order, max_marks: d.max_marks })) });
     }
+    if (halls.length && (!d.venue || d.venue === src?.venue)) await tx.halls.createMany({ data: halls.map((x) => ({ org_id: ctx.org.id, championship_id: h.id, name: x.name, place: x.place, shift_id: x.shift_id, level_ids: x.level_ids.map((l) => newLevel.get(l)!).filter(Boolean) })) }); // the same place has the same halls
     await audit(tx, ctx, 'championship.created', 'championship', h.id, { name: d.name, copyFrom: d.copyFrom ?? null }); return h;
   }); }
 export async function updateChampionship(ctx: Ctx, id: string, input: unknown) { need(ctx, 'setup.manage');
-  const d = z.object({ name: z.string().trim().min(2).max(100), year: z.coerce.number().int().min(2000).max(2100), venue: z.string().trim().max(160).optional(), event_date: z.string().optional(), status: z.enum(['draft', 'active', 'archived']) }).parse(input);
-  await db(ctx, async (tx) => { await tx.championships.update({ where: { id }, data: { ...d, venue: d.venue || null, event_date: d.event_date ? new Date(d.event_date) : null } }); await audit(tx, ctx, 'championship.updated', 'championship', id, d); }); }
+  const d = z.object({ name: z.string().trim().min(2).max(100), year: z.coerce.number().int().min(2000).max(2100), ...Place, event_date: z.string().optional(), status: z.enum(['draft', 'active', 'archived']), ...Who }).parse(input);
+  await db(ctx, async (tx) => { await ownIds(tx, d);
+    const [out] = await tx.$queryRaw<{ n: number; centres: number }[]>`select count(*)::int as n, count(distinct g.centre_id)::int as centres from registrations g where g.championship_id = ${id}::uuid and g.deleted_at is null and not cup_covers(${d.zone_ids}::uuid[], ${d.centre_ids}::uuid[], g.centre_id)`;
+    if (out!.n) throw new AppError(`${out!.n} registered students belong to ${out!.centres} ${out!.centres === 1 ? 'centre' : 'centres'} you left out. Add those centres, or remove the students first.`);
+    await tx.championships.update({ where: { id }, data: { ...d, event_date: d.event_date ? new Date(d.event_date) : null } }); await audit(tx, ctx, 'championship.updated', 'championship', id, d); }); }
+
+/** Prisma filter: the centres that take part in this championship. */
+export async function partOf(tx: Tx, championship: string) { const h = await tx.championships.findUnique({ where: { id: championship }, select: { zone_ids: true, centre_ids: true } }); return !h || (!h.zone_ids.length && !h.centre_ids.length) ? {} : { OR: [{ zone_id: { in: h.zone_ids } }, { id: { in: h.centre_ids } }] }; }
 
 /** Everything the filter bars and dropdowns need. Already limited to the caller's scope by row policies. */
 export const lookups = (ctx: Ctx, championshipId: string | null) => db(ctx, async (tx) => ({
   zones: await tx.zones.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
   shifts: await tx.shifts.findMany({ orderBy: { sort_order: 'asc' }, select: { id: true, name: true, timing: true } }),
-  centres: await tx.centres.findMany({ orderBy: { code: 'asc' }, select: { id: true, code: true, name: true, zone_id: true, shift_id: true, status: true } }),
-  levels: championshipId ? (await tx.levels.findMany({ where: { championship_id: championshipId }, orderBy: { sort_order: 'asc' }, select: { id: true, code: true, max_marks: true, master_level_id: true } })).map((l) => ({ ...l, max_marks: Number(l.max_marks) })) : [],
+  centres: await tx.centres.findMany({ where: championshipId ? await partOf(tx, championshipId) : {}, orderBy: { code: 'asc' }, select: { id: true, code: true, name: true, zone_id: true, shift_id: true, status: true } }),
+  levels: championshipId ? (await tx.levels.findMany({ where: { championship_id: championshipId }, orderBy: { sort_order: 'asc' }, select: { id: true, code: true, max_marks: true, master_level_id: true, rank_by: true } })).map((l) => ({ ...l, max_marks: Number(l.max_marks) })) : [],
 }));
 export type Lookups = Awaited<ReturnType<typeof lookups>>;
 
@@ -75,12 +96,14 @@ export const addMasterLevel = (ctx: Ctx, codeIn: string) => { need(ctx, 'setup.m
 export const addLevel = (ctx: Ctx, championshipId: string, masterId: string, max: number) => { need(ctx, 'setup.manage'); const max_marks = z.coerce.number().positive().max(10000).parse(max);
   return db(ctx, async (tx) => { const m = await tx.master_levels.findUniqueOrThrow({ where: { id: masterId } }); await tx.levels.create({ data: { org_id: ctx.org.id, championship_id: championshipId, master_level_id: m.id, code: m.code, sort_order: m.sort_order, max_marks } }); }).catch(uniq('Level')); };
 export const setLevelMax = (ctx: Ctx, id: string, max: unknown) => { need(ctx, 'setup.manage'); const max_marks = z.coerce.number().positive().max(10000).parse(max);
-  return db(ctx, async (tx) => { const [t] = await tx.$queryRaw<{ top: number | null }[]>`select max(s.marks)::float as top from results s join registrations g on g.id = s.registration_id where g.level_id = ${id}::uuid and s.deleted_at is null`; if (t?.top && t.top > max_marks) throw new AppError(`A student already has ${t.top} marks in this level.`); await tx.levels.update({ where: { id }, data: { max_marks } }); await audit(tx, ctx, 'level.max_marks', 'level', id, { max_marks }); }); };
+  return db(ctx, async (tx) => { const [t] = await tx.$queryRaw<{ top: number | null }[]>`select max(s.marks)::float as top from results s join registrations g on g.id = s.registration_id where g.level_id = ${id}::uuid and s.deleted_at is null`; if (t?.top && t.top > max_marks) throw new AppError(`A student already has ${t.top} marks in this level.`); const l = await tx.levels.update({ where: { id }, data: { max_marks } }), bands = await tx.grade_bands.findMany({ where: { level_id: id } }); let fitted = false;
+    // A range above the new full marks can never be reached, so the whole table is made to fit.
+    for (const [shift_id, bs] of Map.groupBy(bands, (b) => b.shift_id)) { const from = Math.max(...bs.map((b) => Number(b.max_marks))); if (from <= max_marks) continue; fitted = true; await tx.grade_bands.deleteMany({ where: { level_id: id, shift_id } });
+      await tx.grade_bands.createMany({ data: fitBands(bs.map((b) => ({ position: b.position, min: Number(b.min_marks), max: Number(b.max_marks) })), from, max_marks).map((b) => ({ org_id: ctx.org.id, championship_id: l.championship_id, level_id: id, shift_id, position: b.position, min_marks: b.min, max_marks: b.max })) }); }
+    if (fitted) await tx.$executeRaw`select recompute_positions(${l.championship_id}::uuid, ${id}::uuid)`; await audit(tx, ctx, 'level.max_marks', 'level', id, { max_marks, fitted }); return { fitted }; }); };
 export const removeLevel = (ctx: Ctx, id: string) => { need(ctx, 'setup.manage'); return db(ctx, (tx) => tx.levels.delete({ where: { id } })).then(() => {}).catch(uniq('Level')); };
 export const saveZone = (ctx: Ctx, id: string | null, nameIn: string) => { need(ctx, 'setup.manage'); const name = z.string().trim().min(2).max(60).parse(nameIn); return db(ctx, (tx) => (id ? tx.zones.update({ where: { id }, data: { name } }) : tx.zones.create({ data: { org_id: ctx.org.id, name } }))).then(() => {}).catch(uniq(`Zone ${name}`)); };
 export const removeZone = (ctx: Ctx, id: string) => { need(ctx, 'setup.manage'); return db(ctx, (tx) => tx.zones.delete({ where: { id } })).then(() => {}).catch(uniq('Zone')); };
-export const saveShift = (ctx: Ctx, id: string | null, input: unknown) => { need(ctx, 'setup.manage'); const d = z.object({ name: z.string().trim().min(1).max(40), timing: z.string().trim().max(80).optional() }).parse(input);
-  return db(ctx, async (tx) => { if (id) await tx.shifts.update({ where: { id }, data: { name: d.name, timing: d.timing || null } }); else await tx.shifts.create({ data: { org_id: ctx.org.id, name: d.name, timing: d.timing || null, sort_order: (await tx.shifts.count()) + 1 } }); }).catch(uniq(`Shift ${d.name}`)); };
 export const removeShift = (ctx: Ctx, id: string) => { need(ctx, 'setup.manage'); return db(ctx, (tx) => tx.shifts.delete({ where: { id } })).then(() => {}).catch(uniq('Shift')); };
 
 // ---- centres ----

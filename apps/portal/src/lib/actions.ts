@@ -33,8 +33,9 @@ export const openChampionship = async (id: string) => safe(async () => { (await 
 export const setDemo = async (on: boolean) => run(async (c) => { const id = await core.setDemo(c, on), k = await cookies(); if (id) k.set('champ', id, ONE_YEAR); else k.delete('champ'); });
 
 // ---- setup ----
-export const createChampionship = async (f: FormData) => run(async (c) => { const h = await core.createChampionship(c, obj(f)); (await cookies()).set('champ', h.id, ONE_YEAR); return h.id; });
-export const updateChampionship = async (id: string, f: FormData) => run((c) => core.updateChampionship(c, id, obj(f)));
+export const createChampionship = async (d: unknown) => run(async (c) => { const h = await core.createChampionship(c, d); (await cookies()).set('champ', h.id, ONE_YEAR); return h.id; });
+export const updateChampionship = async (id: string, d: unknown) => run((c) => core.updateChampionship(c, id, d));
+export const bringStudents = async (d: unknown, commit: boolean) => run((c) => core.bringStudents(c, d, commit));
 export const updateOrg = async (f: FormData) => run((c) => core.updateOrg(c, obj(f)));
 export const saveBrand = async (f: FormData) => run(async (c) => { const l = f.get('logo'); await core.saveBrand(c, { primary_color: String(f.get('primary_color')), logo: l instanceof File && l.size ? new Uint8Array(await l.arrayBuffer()) : f.get('remove') ? null : undefined }); });
 export const addMasterLevel = async (code: string) => run(async (c) => { await core.addMasterLevel(c, code); });
@@ -43,7 +44,9 @@ export const setLevelMax = async (id: string, max: string) => run((c) => core.se
 export const removeLevel = async (id: string) => run((c) => core.removeLevel(c, id));
 export const saveZone = async (id: string | null, name: string) => run((c) => core.saveZone(c, id, name));
 export const removeZone = async (id: string) => run((c) => core.removeZone(c, id));
-export const saveShift = async (id: string | null, f: FormData) => run((c) => core.saveShift(c, id, obj(f)));
+export const saveShift = async (ch: string | null, id: string | null, f: FormData) => run((c) => core.saveShiftDay(c, ch, id, obj(f)));
+export const saveHall = async (ch: string, id: string | null, d: unknown) => run((c) => core.saveHall(c, ch, id, d));
+export const removeHall = async (id: string) => run((c) => core.removeHall(c, id));
 export const removeShift = async (id: string) => run((c) => core.removeShift(c, id));
 export const saveCentre = async (id: string | null, f: FormData) => run((c) => core.saveCentre(c, id, obj(f)));
 
@@ -54,7 +57,17 @@ export const updateLogin = async (id: string, f: FormData) => run((c) => core.up
 export const resetPin = async (id: string) => run((c) => core.resetPin(c, id));
 export const removeLogin = async (id: string) => run((c) => core.removeLogin(c, id));
 
+// ---- a centre's own class and teachers ----
+export const saveMyContact = async (f: FormData) => run((c) => core.saveMyContact(c, obj(f)));
+export const savePupil = async (id: string | null, f: FormData) => run((c) => core.savePupil(c, id, obj(f)));
+export const removePupil = async (id: string) => run((c) => core.removePupil(c, id));
+export const importPupils = async (f: FormData) => run(async (c) => { const file = f.get('file'); if (!(file instanceof File) || !file.size) throw new core.AppError('Choose a file.'); return core.importPupils(c, file.name, new Uint8Array(await file.arrayBuffer()), String(f.get('centre_id') ?? '') || undefined); });
+export const addTeacher = async (f: FormData) => run((c) => core.addTeacher(c, obj(f)));
+export const newTeacherPin = async (id: string) => run((c) => core.newTeacherPin(c, id));
+export const removeTeacher = async (id: string) => run((c) => core.removeTeacher(c, id));
+
 // ---- students ----
+export const changeMany = async (ch: string, d: unknown) => run((c) => core.changeMany(c, ch, d));
 export const saveStudent = async (ch: string, id: string | null, f: FormData) => run(async (c) => { const d = { ...obj(f), consent: f.get('consent') === 'on' }; if (id) { await core.updateStudent(c, id, d); return null; } return (await core.addStudent(c, ch, d)).roll; });
 export const setStatus = async (ids: string[], s: 'approved' | 'pending') => run((c) => core.setStatus(c, ids, s));
 export const archiveStudent = async (id: string) => run((c) => core.archiveStudent(c, id));
@@ -65,7 +78,7 @@ export const rollbackImport = async (id: string) => run((c) => core.rollbackImpo
 
 // ---- marks, grades, results ----
 export const findStudent = async (ch: string, roll: string) => safe(async () => { const c = await getCtx(); if (!c) throw new core.AppError('Please sign in again.'); const r = await core.listStudents(c, { championship: ch, q: roll }, 1, 8); return r.rows; });
-export const enterMarks = async (registration_id: string, marks: string) => run((c) => core.enterMarks(c, { registration_id, marks }));
+export const enterMarks = async (registration_id: string, marks: string, position?: string) => run((c) => core.enterMarks(c, { registration_id, marks, position }));
 export const removeMarks = async (id: string) => run((c) => core.removeMarks(c, id));
 export const adjustMarks = async (registration_id: string, marks: string, reason: string) => run((c) => core.adjustMarks(c, { registration_id, marks, reason }));
 export const bulkAdjust = async (d: unknown, commit: boolean) => run((c) => core.bulkAdjust(c, d, commit));
@@ -73,6 +86,7 @@ export const revertAdjust = async (ch: string, level: string, id: string | null)
 export const previewGrades = async (d: unknown) => safe(async () => core.previewGrades((await getCtx())!, d));
 export const saveGrades = async (d: unknown) => run((c) => core.saveGrades(c, d));
 export const removeGrades = async (ch: string, levels: string[], shift: string | null) => run((c) => core.removeGrades(c, ch, levels, shift));
+export const setRankBy = async (ch: string, levels: string[], by: 'table' | 'marks') => run((c) => core.setRankBy(c, ch, levels, by));
 export const setRankingRule = async (ch: string, rule: unknown) => run((c) => core.setRankingRule(c, ch, rule));
 export const overridePosition = async (registration_id: string, position: string, reason: string) => run((c) => core.overridePosition(c, { registration_id, position, reason }));
 export const clearOverride = async (id: string) => run((c) => core.clearOverride(c, id));

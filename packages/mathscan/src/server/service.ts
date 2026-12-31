@@ -4,9 +4,9 @@ import { z } from 'zod';
 import { canonical, classify, evaluate, fitsBoxes, total } from '../evaluate';
 import { GENERATORS, generate } from '../generate';
 import { parseCode, place } from '../layout';
-import { bandsProblem, gradeOf, matchPaper, settle, sittingOf, sumOf, type Band, type OwnLayout, type OwnPage } from '../own';
+import { bandsProblem, clear, COPIES, CUP, gradeOf, join, matchPaper, settle, sittingOf, sumOf, twin, type Band, type OwnLayout, type OwnPage } from '../own';
 import { sheetsPdf, type Paper, type PrintStyle } from '../pdf';
-import { DEFAULT_SETTINGS, KINDS, type PaperTable, type Pupil, type Actor, type Layout, type Learner, type MathScanHost, type OcrProvider, type Question, type Settings, type Storage, type Verdict } from '../types';
+import { DEFAULT_SETTINGS, KINDS, type PaperAnswer, type PaperTable, type Pupil, type Actor, type Layout, type Learner, type MathScanHost, type OcrProvider, type Question, type Settings, type Storage, type Verdict } from '../types';
 import type { database, Tx } from './db';
 import { PageProblem } from './providers';
 
@@ -24,8 +24,7 @@ export const GenerateIn = z.object({ type: z.enum(Object.keys(GENERATORS) as [ke
 type ExamRow = { blank_token: string | null; id: string; title: string; kind: string; group_ref: string; group_name: string; status: string; settings: Settings; layout: Layout | null; own: boolean; cadence: string | null; scope: string | null };
 type SheetRow = { id: string; exam_id: string; token: string; learner_ref: string; learner_name: string; learner_code: string; learner_meta: Record<string, string>; status: string; remarks: string | null; named: boolean; scope: string | null; batch: string | null; sitting: string };
 
-export const CADENCE = { daily: 'Daily', monthly: 'Monthly', exam: 'Exam' } as const;
-export const PaperIn = z.object({ scanId: z.uuid(), title: z.string().trim().min(2).max(120), level: z.string().trim().max(40).default(''), cadence: z.enum(['daily', 'monthly', 'exam']), addTo: z.uuid().nullable().default(null),
+export const PaperIn = z.object({ scanId: z.uuid(), title: z.string().trim().min(2).max(120), level: z.string().trim().max(40).default(''), cadence: z.enum(Object.keys(COPIES) as [keyof typeof COPIES]), addTo: z.uuid().nullable().default(null),
   tables: z.array(z.object({ title: z.string().trim().max(80).default(''), marks: z.number().min(0).max(1000), questions: z.array(z.object({ lines: z.array(z.number().int().min(-1e6).max(1e6)).min(1).max(20) })).min(1).max(30) })).min(1).max(12),
   hand: z.array(z.object({ prompt: z.string().trim().min(2).max(120), marks: z.number().positive().max(1000) })).max(20).default([]), bands: z.lazy(() => BandsIn).nullable().default(null) /* null: the grade table of the level counts, also when it is changed later */ });
 export const BandsIn = z.array(z.object({ position: z.number().int().min(1).max(99), min: z.number().min(0), max: z.number() })).max(20);
@@ -42,8 +41,8 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
   /** For lists: leaves out the groups the host has hidden. HIDE goes into the where clause of a query on exams e. */
   const view = async <T>(a: Actor, fn: (tx: Tx) => Promise<T>) => { const h = await host.hiddenGroups?.(a) ?? []; return run(a, async (tx) => { await tx.q(`select set_config('mathscan.hidden', $1, true)`, [h.join(',')]); return fn(tx); }); };
   /** Marks to grade: a class paper has its own ranges, a championship sheet those of its level and shift. */
-  async function grader(a: Actor) { const ts = await host.gradeTables?.(a) ?? []; return (x: { own: boolean; group_ref: string; group_name: string; bands?: Band[] | null; learner_meta: Record<string, string>; marks: unknown; max_marks: unknown }) => { if (x.marks === null || x.marks === undefined) return ''; const max = Number(x.max_marks), of = ts.filter((t) => t.max === max && (x.own ? t.level === x.group_name : t.ref === x.group_ref));
-    const bands = x.own && x.bands ? x.bands : (of.find((t) => t.shift && t.shift === x.learner_meta.Shift) ?? of.find((t) => !t.shift))?.bands; return bands ? gradeOf(Number(x.marks), bands, x.own) : ''; }; }
+  async function grader(a: Actor) { const ts = await host.gradeTables?.(a) ?? []; return (x: { own: boolean; group_ref: string; group_name: string; bands?: Band[] | null; learner_meta: Record<string, string>; marks: unknown; max_marks: unknown }) => { if (x.marks === null || x.marks === undefined) return ''; const max = Number(x.max_marks), cls = x.own && x.group_ref === OWN, of = ts.filter((t) => t.max === max && (cls ? t.level === x.group_name : t.ref === x.group_ref && !t.classOnly));
+    const bands = cls && x.bands ? x.bands : (of.find((t) => t.shift && t.shift === x.learner_meta.Shift) ?? of.find((t) => !t.shift))?.bands; return bands ? gradeOf(Number(x.marks), bands, cls) : ''; }; }
   const event = (tx: Tx, a: Actor, entity: string, id: string, action: string, data: unknown = null) =>
     tx.q('insert into mathscan.events(tenant_id, entity, entity_id, action, actor_id, actor_name, data) values ($1,$2,$3,$4,$5,$6,$7)', [a.tenantId, entity, id, action, a.userId, a.name, JSON.stringify(data)]);
 
@@ -271,8 +270,8 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
   }
   /** Sheet status is derived in this one place. */
   async function refresh(tx: Tx, sheetId: string) {
-    const c = await tx.one(`select (select count(*)::int from mathscan.questions q where q.exam_id=s.exam_id) as need, count(x.id)::int as have, count(*) filter (where x.state='review')::int as open from mathscan.sheets s left join mathscan.answers x on x.sheet_id=s.id where s.id=$1 group by s.id`, [sheetId]);
-    const status = c.have === 0 ? 'issued' : c.open ? 'review' : c.have < c.need ? 'partial' : 'ready';
+    const c = await tx.one(`select (select count(*)::int from mathscan.questions q where q.exam_id=s.exam_id) as need, (select coalesce((e.settings->>'full')::numeric, 0) > (select coalesce(sum(q.marks), 0) from mathscan.questions q where q.exam_id=e.id) from mathscan.exams e where e.id=s.exam_id) as more, count(x.id)::int as have, count(*) filter (where x.state='review')::int as open from mathscan.sheets s left join mathscan.answers x on x.sheet_id=s.id where s.id=$1 group by s.id`, [sheetId]);
+    const status = c.have === 0 ? 'issued' : c.open ? 'review' : c.have < c.need || c.more /* the other pages of a championship paper are not set up yet */ ? 'partial' : 'ready';
     await tx.q('update mathscan.sheets set status=$2, updated_at=now() where id=$1', [sheetId, status]); return status;
   }
 
@@ -292,9 +291,15 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
     list: async (a: Actor, limit = 60) => { const grade = await grader(a), r = await view(a, async (tx) => ({
       counts: await tx.one(`select count(*) filter (where status in ('queued','processing'))::int as working, count(*) filter (where status='failed')::int as failed from mathscan.scan_pages`),
       items: await tx.q(`select p.id, p.filename, p.status, p.error, p.error_code, p.page_no, p.created_at, p.created_by_name, p.flat_key is not null as flat, (select t.learner_name from mathscan.sheets t where t.id=p.student_sheet) as student_name, p.student_sheet, s.id as sheet_id, s.learner_name, s.learner_code, s.status as sheet_status, e.title as exam_title, e.group_ref, e.group_name, e.settings->'bands' as bands, p.batch, e.own, s.named, s.held_on::text, s.learner_meta,
-        (select count(*)::int from mathscan.answers x where x.page_id=p.id and x.state='review') as to_check, r.marks, r.max_marks, r.delivery
+        (select count(*)::int from mathscan.answers x where x.page_id=p.id and x.state='review') as to_check, case when e.own then (select count(*)::int from mathscan.answers x where x.sheet_id=s.id) end as have, case when e.own then (select count(*)::int from mathscan.questions q where q.exam_id=e.id) end as need, r.marks, r.max_marks, r.delivery
         from mathscan.scan_pages p left join mathscan.sheets s on s.id=p.sheet_id left join mathscan.exams e on e.id=s.exam_id left join mathscan.results r on r.sheet_id=s.id where p.status<>'replaced' and (e.id is null or ${HIDE}) order by p.created_at desc limit $1`, [limit]) })); return { ...r, items: r.items.map(({ bands, group_ref, group_name, ...p }: any) => ({ ...p, grade: grade({ ...p, bands, group_ref, group_name, learner_meta: p.learner_meta ?? {} }) })) }; },
     retry: (a: Actor, id: string) => run(a, async (tx) => { const r = await tx.q(`update mathscan.scan_pages set status='queued', attempts=0, error=null, error_code=null where id=$1 and status='failed' returning id`, [id]); if (!r.length) throw notFound('Failed scan'); }),
+    /** Pictures of the next student that were taken before Stop: they become a copy of their own. */
+    next: (a: Actor, id: string, batch: string) => run(a, async (tx) => {
+      const p = await tx.one(`select p.batch, b.held_on::text as day, b.scope from mathscan.scan_pages p join mathscan.batches b on b.id=p.batch where p.id=$1 and p.status='failed' and p.error_code='other_student'`, [id]); if (!p) throw notFound('Failed scan');
+      await tx.q('insert into mathscan.batches(id, tenant_id, scope, held_on, created_by) values ($1,$2,$3,$4,$5) on conflict do nothing', [batch, a.tenantId, p.scope, p.day, a.userId]); if (!await tx.one('select 1 from mathscan.batches where id=$1', [batch])) throw notFound('Copy');
+      await tx.q(`update mathscan.scan_pages set batch=$2, status='queued', attempts=0, error=null, error_code=null where batch=$1 and status='failed' and error_code='other_student'`, [p.batch, batch]);
+    }),
     /** QR unreadable: the examiner says whose page it is. */
     assign: (a: Actor, id: string, sheetId: string, page: number) => run(a, async (tx) => {
       const s = await tx.one('select s.id, e.layout from mathscan.sheets s join mathscan.exams e on e.id=s.exam_id where s.id=$1', [sheetId]); if (!s || page < 0 || page >= (s.layout?.pages ?? 0)) throw notFound('Sheet page');
@@ -317,7 +322,7 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
   async function deliver(a: Actor, sheetId: string, overwrite = false) {
     const r = await run(a, (tx) => tx.one(`select r.*, s.learner_ref, s.learner_name, s.learner_code, e.title, e.group_ref, e.own from mathscan.results r join mathscan.sheets s on s.id=r.sheet_id join mathscan.exams e on e.id=r.exam_id where r.sheet_id=$1`, [sheetId])); if (!r) throw notFound('Result');
     let error: string | null = null;
-    try { if (!r.own) await host.onResult(a, { // a class copy stays here: it never touches championship marks
+    try { if (!r.own || r.group_ref !== OWN) await host.onResult(a, { // a class copy stays here: it never touches championship marks
       sheetId, examId: r.exam_id, examTitle: r.title, learnerRef: r.learner_ref, groupRef: r.group_ref, marks: r.marks, maxMarks: r.max_marks, correct: r.correct, wrong: r.wrong, blank: r.blank, accuracy: r.accuracy, finalizedBy: r.finalized_by }, { overwrite }); }
     catch (e: any) { error = String(e?.message ?? e).slice(0, 300); }
     await run(a, async (tx) => { await tx.q('update mathscan.results set delivery=$2, delivery_error=$3, delivered_at=case when $3::text is null then now() end where sheet_id=$1', [sheetId, error ? 'failed' : 'delivered', error]); await event(tx, a, 'sheet', sheetId, error ? 'delivery_failed' : 'delivered', { error, overwrite }); });
@@ -359,7 +364,7 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
   };
   const sheets = {
     get: async (a: Actor, id: string) => { const grade = await grader(a); return run(a, async (tx) => {
-      const s = await tx.one('select s.*, e.title as exam_title, e.group_name, e.group_ref, e.settings->\'bands\' as bands, e.own, s.held_on::text as held_on, e.layout->>\'pages\' as pages from mathscan.sheets s join mathscan.exams e on e.id=s.exam_id where s.id=$1', [id]); if (!s) throw notFound('Sheet');
+      const s = await tx.one('select s.*, e.title as exam_title, e.group_name, e.group_ref, e.settings->\'bands\' as bands, e.own, s.held_on::text as held_on, e.layout->>\'pages\' as pages, (select count(*)::int from mathscan.questions q where q.exam_id=e.id) as need from mathscan.sheets s join mathscan.exams e on e.id=s.exam_id where s.id=$1', [id]); if (!s) throw notFound('Sheet');
       const result = (await tx.one('select * from mathscan.results where sheet_id=$1', [id])) ?? null;
       return { ...s, layout: undefined, token: undefined, bands: undefined, result, grade: result && grade({ ...s, marks: result.marks, max_marks: result.max_marks }), scans: await tx.q(`select id, page_no from mathscan.scan_pages where sheet_id=$1 and status='done' order by page_no`, [id]), answers: await tx.q(`${answerSql} where s.id=$1 order by q.no`, [id]),
         history: await tx.q(`select v.action, v.actor_name, v.data, v.created_at, q.no from mathscan.events v left join mathscan.answers x on x.id=v.entity_id left join mathscan.questions q on q.id=x.question_id where v.entity_id=$1 or x.sheet_id=$1 order by v.id desc limit 60`, [id]) };
@@ -367,7 +372,7 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
     finalize, deliver,
     async reopen(a: Actor, id: string) {
       const s = await run(a, async (tx) => { const s = await tx.one<SheetRow>('select * from mathscan.sheets where id=$1 for update', [id]); if (s?.status !== 'finalized') throw new Problem(409, 'not_final', 'Only a final result can be reopened.'); return s; });
-      const own = (await run(a, (tx) => tx.one('select own from mathscan.exams where id=$1', [s.exam_id])))?.own; if (!own) await host.onResultWithdrawn(a, { sheetId: id, examId: s.exam_id, learnerRef: s.learner_ref }).catch((e) => { throw new Problem(409, 'host_refused', String(e?.message ?? e)); });
+      const cls = (await run(a, (tx) => tx.one('select group_ref from mathscan.exams where id=$1', [s.exam_id])))?.group_ref === OWN; if (!cls) await host.onResultWithdrawn(a, { sheetId: id, examId: s.exam_id, learnerRef: s.learner_ref }).catch((e) => { throw new Problem(409, 'host_refused', String(e?.message ?? e)); });
       await run(a, async (tx) => { await tx.q('delete from mathscan.results where sheet_id=$1', [id]); await refresh(tx, id); await event(tx, a, 'sheet', id, 'reopened'); });
     },
     remarks: (a: Actor, id: string, text: string) => run(a, async (tx) => { await tx.q('update mathscan.sheets set remarks=$2 where id=$1', [id, text || null]); }),
@@ -387,31 +392,48 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
   const ownExams = (tx: Tx) => tx.q<ExamRow & { layout: any }>(`select * from mathscan.exams e where own and status='published' and deleted_at is null and ${HIDE} order by created_at desc`);
   async function ownPage(a: Actor, p: any, original: Uint8Array, fail: (code: string, msg: string) => Promise<unknown>, seen: (group: string) => void): Promise<'ok'> {
     const r = await ocr.paper(original).catch((e) => { if (e instanceof PageProblem) return null; throw e; });
-    if (!r) { await fail('corners_missing', 'No sums or corner marks were found on this picture. Take the whole page, flat and in good light.'); return 'ok'; }
+    // Taken by the camera itself while moving over the table: when nothing is on it, there is nothing to tell.
+    const alone = p.filename.startsWith('auto-'), drop = () => run(a, (tx) => tx.q(`update mathscan.scan_pages set status='replaced', processed_at=now() where id=$1`, [p.id]));
+    if (!r) { if (alone) await drop(); else await fail('corners_missing', 'No sums or corner marks were found on this picture. Hold the phone over the answer sheet, flat and in good light.'); return 'ok'; }
     const key = p.original_key.replace(/\.\w+$/, '.flat.jpg'); await storage.put(key, r.image);
-    await run(a, (tx) => tx.q('update mathscan.scan_pages set flat_key=$2, raw_response=$3 where id=$1', [p.id, key, JSON.stringify({ width: r.width, height: r.height, tables: r.tables })]));
+    await run(a, (tx) => tx.q('update mathscan.scan_pages set flat_key=$2, raw_response=$3 where id=$1', [p.id, key, JSON.stringify({ width: r.width, height: r.height, tables: r.tables, ...(p.raw_response?.skip && { skip: true }) })]));
     const { papers, scope } = await run(a, async (tx) => ({ papers: await ownExams(tx), scope: p.scope ?? (p.batch ? (await tx.one('select scope from mathscan.batches where id=$1', [p.batch]))?.scope : null) as string | null }));
-    const m = matchPaper(r.tables, papers.filter((e) => !p.hidden_groups.includes(e.group_ref) && (!e.scope || !scope || e.scope === scope)).map((e) => ({ id: e.id, layout: e.layout as OwnLayout })));
-    if (!m) { await fail('new_paper', 'This paper is new here. Set it up once, then all its copies are checked by themselves.'); return 'ok'; }
+    const m = matchPaper(r.tables, papers.filter((e) => !p.hidden_groups.includes(e.group_ref) && (!e.scope || !scope || e.scope === scope) && !(e.cadence === CUP && p.scope)).map((e) => ({ id: e.id, layout: e.layout as OwnLayout })));
+    if (!m) { if (r.tables.some((t) => !t.cut)) await fail('new_paper', 'This paper is new here. Set it up once, then all its copies are checked by themselves.'); else if (alone) await drop(); else await fail('part_missing', 'Only the edge of a table is on this picture. Move the phone so that a whole table is in it.'); return 'ok'; }
     const e = papers.find((x) => x.id === m.exam)!; seen(e.group_ref);
-    if (m.seen < m.of) { await fail('part_missing', `Only ${m.seen} of ${m.of} tables of ${e.title} can be read. Take the whole page again, flat and in good light.`); return 'ok'; }
+    if (m.extra.length && !p.raw_response?.skip && (!p.scope || e.scope === p.scope) && !(await run(a, (tx) => tx.one(`select 1 from mathscan.questions where exam_id=$1 having sum(marks) >= $2 and $2 > 0`, [e.id, Number((e.settings as any).full) || 0])))) {
+      await run(a, (tx) => tx.q('update mathscan.scan_pages set raw_response = raw_response || $2::jsonb where id=$1', [p.id, JSON.stringify({ addTo: e.id, extra: m.extra })]));
+      await fail('new_paper', `${m.extra.length > 1 ? `${m.extra.length} tables` : 'A table'} of ${e.title} ${m.extra.length > 1 ? 'are' : 'is'} not set up yet. Set it up once, then all copies are checked by themselves.`); return 'ok';
+    }
     const out = await run(a, async (tx) => {
       if (!p.batch) { p.batch = p.id; await tx.q('insert into mathscan.batches(id, tenant_id, scope, held_on, created_by) values ($1,$2,$3,$4,$5) on conflict do nothing', [p.id, a.tenantId, p.scope, today(), p.created_by]); }
-      const b = await tx.one('select id, scope, learner, held_on::text as day from mathscan.batches where id=$1 for update', [p.batch]), who = b.learner as Pupil | null, sitting = sittingOf(e.cadence!, b.day);
+      const b = await tx.one('select id, scope, learner, held_on::text as day from mathscan.batches where id=$1 for update', [p.batch]), picked = b.learner as Pupil | null, who = picked && e.cadence === CUP && (!picked.ref.startsWith('student:') || await host.notFor?.(a, picked.ref, e.group_ref)) ? null : picked /* not a student of this championship level: asked again */, sitting = sittingOf(e.cadence!, b.day);
       const s = (await tx.one<SheetRow>(`insert into mathscan.sheets(tenant_id, exam_id, token, learner_ref, learner_name, learner_code, learner_meta, sitting, held_on, scope, named, batch) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-        on conflict (exam_id, learner_ref, sitting) do update set updated_at=now() returning *`, [a.tenantId, e.id, randomBytes(9).toString('base64url'), who?.ref ?? `batch:${b.id}`, who?.name ?? 'Name not given', who?.code ?? '', JSON.stringify(who?.meta ?? {}), sitting, b.day, b.scope ?? who?.scope ?? null, !!who, b.id]))!;
+        on conflict (exam_id, learner_ref, sitting) do update set updated_at=now() returning *`, [a.tenantId, e.id, randomBytes(9).toString('base64url'), who?.ref ?? `batch:${b.id}`, who?.name ?? 'Name not given', who?.code ?? '', JSON.stringify(who?.meta ?? {}), sitting, b.day, e.cadence === CUP ? null : b.scope ?? who?.scope ?? null, !!who, b.id]))!;
       await tx.one('select 1 from mathscan.sheets where id=$1 for update', [s.id]);
-      if (s.status === 'finalized') throw new PageProblem('already_final', `${s.learner_name} already has a checked copy of ${e.title}. Reopen it first if this one should replace it.`);
-      if (!p.retake && await tx.one(`select 1 from mathscan.scan_pages where sheet_id=$1 and page_no=$2 and id<>$3 and status='done' and batch is distinct from $4`, [s.id, m.page, p.id, b.id])) throw new PageProblem('page_taken', `${s.learner_name} already has a copy of ${e.title} here. If this one is from another student, choose that student.`);
-      await tx.q(`update mathscan.scan_pages set status='replaced' where sheet_id=$1 and page_no=$2 and id<>$3 and status='done'`, [s.id, m.page, p.id]);
+      const byNo = new Map((await questions(tx, e.id)).map((q) => [q.no, q])), have = new Map((await tx.q('select x.id, x.question_id, x.read_value, x.candidates, x.confidence, x.flags, x.state, x.verdict, x.reviewed_by, g.batch from mathscan.answers x left join mathscan.scan_pages g on g.id=x.page_id where x.sheet_id=$1', [s.id])).map((x) => [x.question_id as string, x])), free = { w: r.width, h: r.height };
+      const shown = m.answers.map(({ no, page, read }) => { const q = byNo.get(no)!, old = have.get(q.id), was = old && { text: (old.read_value as string | null) ?? '', confidence: Number(old.confidence), flags: old.flags as string[], auto: old.state === 'auto', decided: old.reviewed_by !== null }; return { q, read, old, was, region: { no, page, free, cells: [{ kind: 'int', ...read.place }] } }; });
+      const fresh = shown.filter((x) => !x.old), both = shown.filter((x) => x.was && clear(x.was) && clear(x.read)), differ = both.filter((x) => canonical(x.was!.text) !== canonical(x.read.text));
+      // Stop was forgotten between two students, or the next student's page slipped in: never mixed into one result.
+      if (!p.retake && ((differ.length >= 3 && differ.length >= 0.3 * both.length) || await tx.one(`select 1 from mathscan.scan_pages where batch=$1 and id<>$2 and status='failed' and error_code='other_student' and created_at <= $3`, [b.id, p.id, p.created_at]))) throw new PageProblem('other_student', `The answers here differ from the copy of ${s.named ? s.learner_name : 'the student'} scanned just before. It looks like the next student’s sheet. Choose whose it is.`);
+      if (!p.retake && shown.some((x) => x.old && x.old.batch !== b.id)) throw new PageProblem(s.status === 'finalized' ? 'already_final' : 'page_taken', s.status === 'finalized' ? `${s.learner_name} already has a checked copy of ${e.title}. Reopen it first if this one should replace it.` : `${s.learner_name} already has a copy of ${e.title} here. If this one is from another student, choose that student.`);
+      if (s.status === 'finalized') {
+        const lost = differ.find((x) => x.old!.verdict === 'wrong' && !x.was!.decided && canonical(x.read.text) === canonical(x.q.answer)); if (lost) throw new PageProblem('already_final', `Question ${lost.q.no} of ${s.learner_name} reads differently here and may be right. Reopen the copy to check it.`);
+        if (!fresh.length) { await tx.q(`update mathscan.scan_pages set status='replaced', sheet_id=$2, page_no=$3, batch=$4, error=null, error_code=null, processed_at=now() where id=$1`, [p.id, s.id, m.page, b.id]); return { id: s.id, named: s.named, name: s.learner_name, code: s.learner_code, status: 'finalized' }; } // one picture more than needed
+        if (e.cadence === CUP) throw new PageProblem('already_final', `${s.learner_name} already has a checked copy of ${e.title}. Reopen it first if this one should replace it.`);
+        await tx.q('delete from mathscan.results where sheet_id=$1', [s.id]); // a class paper that got more tables since: marked again with them
+      }
       await tx.q(`update mathscan.scan_pages set status='done', sheet_id=$2, page_no=$3, batch=$4, error=null, error_code=null, processed_at=now() where id=$1`, [p.id, s.id, m.page, b.id]);
-      const byNo = new Map((await questions(tx, e.id)).map((q) => [q.no, q])), put = (q: Question & { id: string }, x: { value: string | null; sure: number; flags: string[]; auto: boolean; region: unknown }) => { const v = x.auto ? evaluate(q.answer, x.value, q.marks, e.settings.negativeMark ?? 0) : { verdict: 'pending' as Verdict, marks: 0 };
+      const put = (q: Question & { id: string }, x: { value: string | null; sure: number; flags: string[]; auto: boolean; region: unknown; other?: string | null }) => { const v = x.auto ? evaluate(q.answer, x.value, q.marks, e.settings.negativeMark ?? 0) : { verdict: 'pending' as Verdict, marks: 0 };
         return tx.q(`insert into mathscan.answers(tenant_id, sheet_id, question_id, page_id, read_value, candidates, confidence, flags, state, final_value, verdict, marks, region) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
           on conflict (sheet_id, question_id) do update set page_id=excluded.page_id, read_value=excluded.read_value, candidates=excluded.candidates, confidence=excluded.confidence, flags=excluded.flags, state=excluded.state, final_value=excluded.final_value, verdict=excluded.verdict, marks=excluded.marks, region=excluded.region, reviewed_by=null, reviewed_at=null`,
-          [a.tenantId, s.id, q.id, p.id, x.value, JSON.stringify(x.value ? [{ value: x.value, confidence: x.sure }] : []), x.sure, x.flags, x.auto ? 'auto' : 'review', x.auto ? x.value : null, v.verdict, v.marks, x.region && JSON.stringify(x.region)]); };
-      const free = { w: r.width, h: r.height };
-      for (const { no, read } of m.answers) { const q = byNo.get(no)!; await put(q, { value: canonical(read.text), sure: read.confidence, flags: read.flags, auto: settle(read, q.answer), region: { no, page: m.page, free, cells: [{ kind: 'int', ...read.place }] } }); }
-      for (const no of (e.layout as OwnLayout).own[m.page]!.hand) await put(byNo.get(no)!, { value: null, sure: 0, flags: ['by_hand'], auto: false, region: { no, page: m.page, free, cells: [{ kind: 'int', x: 0, y: 0, w: 1, h: 1 }] } });
+          [a.tenantId, s.id, q.id, p.id, x.value, JSON.stringify([x.value, x.other].filter(Boolean).map((value) => ({ value, confidence: x.sure }))), x.sure, x.flags, x.auto ? 'auto' : 'review', x.auto ? x.value : null, v.verdict, v.marks, x.region && JSON.stringify(x.region)]); };
+      for (const { q, read, was, region } of shown) {
+        const what = !was || p.retake ? 'take' : join(was, read, q.answer); if (what === 'keep') continue;
+        await put(q, { value: canonical(read.text), sure: read.confidence, region, ...(what === 'ask' ? { flags: ['differs'], auto: false, other: canonical(was!.text) } : { flags: read.flags, auto: settle(read, q.answer) }) });
+      }
+      for (const page of new Set(m.answers.map((x) => x.page))) for (const no of (e.layout as OwnLayout).own[page]!.hand) { const q = byNo.get(no)!; if (!have.has(q.id) || p.retake) await put(q, { value: null, sure: 0, flags: ['by_hand'], auto: false, region: { no, page, free, cells: [{ kind: 'int', x: 0, y: 0, w: 1, h: 1 }] } }); }
+      await tx.q(`update mathscan.scan_pages g set status='replaced' where sheet_id=$1 and status='done' and not exists (select 1 from mathscan.answers x where x.page_id=g.id)`, [s.id]); // pictures nothing is taken from any more
       await event(tx, a, 'sheet', s.id, 'page_read', { page: m.page, scan: p.id });
       return { id: s.id, named: s.named, name: s.learner_name, code: s.learner_code, status: await refresh(tx, s.id) };
     });
@@ -424,13 +446,19 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
     find: async (a: Actor, q: string) => (q.trim().length < 2 ? [] : await host.findPupils?.(a, { q: q.trim() }) ?? []),
     /** What was read from a paper that is new here, ready to be confirmed. */
     async draft(a: Actor, scanId: string) {
-      const p = await run(a, (tx) => tx.one(`select id, raw_response from mathscan.scan_pages where id=$1 and status='failed' and error_code='new_paper'`, [scanId])); if (!p?.raw_response?.tables) throw notFound('New paper');
+      const { p, all } = await run(a, async (tx) => { const q = (w: string, v: unknown) => tx.q<{ id: string; batch: string | null; raw_response: any }>(`select id, batch, raw_response from mathscan.scan_pages where ${w}=$1 and status='failed' and error_code='new_paper' order by created_at, id`, [v]), [p] = await q('id', scanId); return { p, all: p?.batch ? await q('batch', p.batch) : p ? [p] : [] }; }); if (!p?.raw_response?.tables) throw notFound('New paper'); const hidden = await host.hiddenGroups?.(a) ?? [];
+      // every picture of this copy at once, so a paper is set up in one go; the same table on two pictures counts once
+      const tables: PaperTable[] = [], good = (t: PaperTable) => t.questions.reduce((n, q) => n + q.sure, 0); let addTo: string | null = p.raw_response.addTo ?? null;
+      for (const x of all) { const w = x.raw_response; if (!w?.tables) continue; addTo ??= w.addTo ?? null; for (const [i, t] of (w.tables as PaperTable[]).entries()) { if (t.cut || (w.extra && !w.extra.includes(i))) continue; const j = tables.findIndex((o) => twin(o, t)); if (j < 0) tables.push(t); else if (good(t) > good(tables[j]!)) tables[j] = t; } }
       const mine = (await view(a, async (tx) => { const l: any[] = await ownExams(tx); for (const e of l) e.max = Number((await tx.one('select coalesce(sum(marks),0) as m from mathscan.questions where exam_id=$1', [e.id]))!.m); return l; })).filter((e) => !a.scope || e.scope === a.scope);
-      return { tables: (p.raw_response.tables as PaperTable[]).map((t) => ({ questions: t.questions.map((q) => ({ lines: q.lines, sure: q.lines.length > 1 && (q.sure >= 0.97 || (q.confidence >= 0.95 && canonical(q.text) === sumOf(q.lines))) /* the student came to the same sum: it was read right */ })) })), papers: mine.map((e) => ({ id: e.id, title: e.title, pages: e.layout.pages, level: e.group_name, max: e.max, bands: (e.settings as any).bands ?? null })), levels: (await papers.places(a)).levels, grades: (await host.gradeTables?.(a) ?? []).filter((t) => !t.shift) };
+      const seen = (await run(a, (tx) => tx.q<{ tables: PaperTable[] | null }>(`select raw_response->'tables' as tables from mathscan.scan_pages where status='failed' and error_code='new_paper' order by created_at desc limit 40`))).flatMap((x) => x.tables ?? []).filter((t) => !t.cut); // other copies of the same paper help
+      const agrees = (q: PaperAnswer) => q.confidence >= 0.95 && canonical(q.text) === sumOf(q.lines); /* the student came to the same sum: it was read right */
+      return { addTo: mine.some((e) => e.id === addTo) ? addTo : null, tables: tables.map((t) => ({ questions: t.questions.map((q) => ({ lines: q.lines, sure: q.lines.length > 1 && (agrees(q) || seen.some((o) => { const i = t.questions.indexOf(q), x = o.questions[i]; return twin(o, t) && !!x && x.lines.join() === q.lines.join() && agrees(x); })) /* a wrong key would cost every student marks, so everything else is compared with the paper */ })) })), groups: a.scope ? [] : (await host.listGroups(a)).filter((g) => !hidden.includes(g.ref)), papers: mine.map((e) => ({ id: e.id, title: e.title, pages: e.layout.pages, level: e.group_name, max: e.max, full: Number((e.settings as any).full) || null, bands: (e.settings as any).bands ?? null })), levels: (await papers.places(a)).levels, grades: (await host.gradeTables?.(a) ?? []).filter((t) => !t.shift) };
     },
     async create(a: Actor, d: z.infer<typeof PaperIn>) {
       const scan = await run(a, (tx) => tx.one<{ hidden_groups: string[] }>(`select hidden_groups from mathscan.scan_pages where id=$1 and status='failed' and error_code='new_paper'`, [d.scanId])); if (!scan) throw new Problem(409, 'gone', 'This paper has been set up already.');
       if (scan.hidden_groups.includes(OWN)) throw new Problem(403, 'practice', 'The practice login cannot set up papers.');
+      if (d.cadence === CUP && a.scope) throw new Problem(403, 'not_allowed', 'Only the head office sets up championship papers.'); const g = d.cadence === CUP && !d.addTo ? await group(a, d.level) : null;
       const id = await run(a, async (tx) => {
         const old = d.addTo ? await exam(tx, a, d.addTo, true) : null; if (old && !old.own) throw notFound('Paper');
         const have = old ? await questions(tx, old.id) : [], page: OwnPage = { tables: [], hand: [] }, qs: any[] = []; let no = have.length;
@@ -438,10 +466,12 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
         const full = [...have, ...qs, ...d.hand].reduce((n, q) => n + Number(q.marks), 0), wrong = bandsProblem(d.bands ?? [], full); if (wrong) throw new Problem(422, 'bad_grades', `Grades: ${wrong}`);
         for (const h of d.hand) { qs.push({ no: ++no, prompt: h.prompt, lines: null, answer: '', marks: h.marks, hand: true }); page.hand.push(no); }
         const was = old ? (old.layout as unknown as OwnLayout).own : [], layout: OwnLayout = { version: 1, pages: was.length + 1, regions: [], own: [...was, page] };
-        const e = old ?? (await tx.one<ExamRow>(`insert into mathscan.exams(tenant_id, title, kind, group_ref, group_name, status, settings, created_by, own, cadence, scope) values ($1,$2,'abacus',$3,$4,'published',$5,$6,true,$7,$8) returning *`, [a.tenantId, d.title, OWN, d.level || d.title, { ...DEFAULT_SETTINGS, digits: 6, negative: true, checkWrong: true }, a.userId, d.cadence, a.scope ?? null]))!;
-        await tx.q(`update mathscan.exams set layout=$2, settings=settings || $3::jsonb, updated_at=now() where id=$1`, [e.id, layout, JSON.stringify({ bands: d.bands })]);
+        const most = old ? Number((old.settings as any).full) || 0 : g?.maxMarks ?? 0; if (most && full > most) throw new Problem(422, 'too_many_marks', `The paper would have ${full} marks, but this level is out of ${most}.`);
+        const e = old ?? (await tx.one<ExamRow>(`insert into mathscan.exams(tenant_id, title, kind, group_ref, group_name, status, settings, created_by, own, cadence, scope) values ($1,$2,'abacus',$3,$4,'published',$5,$6,true,$7,$8) returning *`, [a.tenantId, d.title, g?.ref ?? OWN, g?.name ?? (d.level || d.title), { ...DEFAULT_SETTINGS, digits: 6, negative: true, checkWrong: true, ...(g?.maxMarks && { full: g.maxMarks }) }, a.userId, d.cadence, a.scope ?? null]))!;
+        await tx.q(`update mathscan.exams set layout=$2, settings=settings || $3::jsonb, updated_at=now() where id=$1`, [e.id, layout, JSON.stringify({ bands: g || old?.cadence === CUP ? null : d.bands })]);
         await tx.q(`insert into mathscan.questions(tenant_id, exam_id, no, prompt, lines, answer, marks, hand) select $1, $2, x.no, x.prompt, x.lines, x.answer, x.marks, x.hand from jsonb_to_recordset($3::jsonb) as x(no int, prompt text, lines jsonb, answer text, marks numeric, hand boolean)`, [a.tenantId, e.id, JSON.stringify(qs)]);
         await event(tx, a, 'exam', e.id, 'paper_set_up', { page: was.length, questions: qs.length });
+        await tx.q(`update mathscan.scan_pages set raw_response = raw_response || '{"skip":true}' where status='failed' and error_code='new_paper' and (id=$1 or batch=(select batch from mathscan.scan_pages where id=$1))`, [d.scanId]); // tables left out on purpose are not asked for again
         await tx.q(`update mathscan.scan_pages set status='queued', attempts=0, error=null, error_code=null where status='failed' and error_code='new_paper'`); // copies that were waiting for this paper
         return e.id;
       });
@@ -462,22 +492,24 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
         if (d.name.length < 2) throw new Problem(422, 'no_name', 'Enter the student’s name.'); const place = (await papers.places(a)).places.find((x) => x.ref === d.place); if (!place) throw new Problem(422, 'no_place', 'Choose the centre.');
         who = { ref: `typed:${place.ref}:${(d.code || d.name).toLowerCase().replace(/\s+/g, ' ')}`, name: d.name, code: d.code, scope: place.ref, meta: { Centre: place.name, ...(d.shift && { Shift: d.shift }), ...(d.level && { Level: d.level }) } };
       }
+      if (who.ref.startsWith('student:')) for (const s of await run(a, (tx) => tx.q<{ group_ref: string }>('select distinct e.group_ref from mathscan.sheets s join mathscan.exams e on e.id=s.exam_id where s.batch=$1 and e.own and e.cadence=$2', [batch, CUP]))) { const no = await host.notFor?.(a, who.ref, s.group_ref); if (no) throw new Problem(422, 'other_level', no); }
       const ready = await run(a, async (tx) => {
         await tx.q('insert into mathscan.batches(id, tenant_id, scope, held_on, created_by) values ($1,$2,$3,$4,$5) on conflict do nothing', [batch, a.tenantId, a.scope ?? null, d.heldOn, a.userId]);
         const b = await tx.one('select id from mathscan.batches where id=$1 for update', [batch]); if (!b) throw notFound('Copy');
         await tx.q('update mathscan.batches set learner=$2, held_on=$3, scope=$4 where id=$1', [batch, JSON.stringify(who), d.heldOn, who!.scope]);
         const done: string[] = [];
         for (const s of await tx.q<SheetRow & { cadence: string; title: string }>('select s.*, e.cadence, e.title from mathscan.sheets s join mathscan.exams e on e.id=s.exam_id where s.batch=$1 and e.own order by s.id', [batch])) {
+          const cup = s.cadence === CUP; if (cup && !who!.ref.startsWith('student:')) throw new Problem(422, 'not_registered', 'This is a championship paper. Choose the student from the list, so the marks reach the results.'); if (cup && s.status === 'finalized' && s.learner_ref !== who!.ref) throw new Problem(409, 'final', `These marks are saved for ${s.learner_name}. Open the copy and reopen it first.`);
           const sitting = sittingOf(s.cadence, d.heldOn), other = await tx.one<SheetRow>('select * from mathscan.sheets where exam_id=$1 and learner_ref=$2 and sitting=$3 and id<>$4 for update', [s.exam_id, who!.ref, sitting, s.id]);
           if (other) { // the same student's other page joins; the same page twice needs a yes
             const twice = other.status === 'finalized' || await tx.one('select 1 from mathscan.answers x join mathscan.answers y on y.question_id=x.question_id where x.sheet_id=$1 and y.sheet_id=$2 limit 1', [other.id, s.id]);
-            if (twice && !d.replace) throw new Problem(409, 'already_checked', `${who!.name} already has a copy of ${s.title} for this ${s.cadence === 'monthly' ? 'month' : 'day'}.`);
+            if (twice && !d.replace) throw new Problem(409, 'already_checked', `${who!.name} already has a copy of ${s.title}${cup ? '' : ` for this ${s.cadence === 'monthly' ? 'month' : 'day'}`}.`);
             await tx.q('delete from mathscan.results where sheet_id=$1', [other.id]);
             await tx.q('delete from mathscan.answers where sheet_id=$1 and question_id in (select question_id from mathscan.answers where sheet_id=$2)', [other.id, s.id]);
-            await tx.q(`update mathscan.scan_pages set status='replaced' where sheet_id=$1 and status='done' and page_no in (select page_no from mathscan.scan_pages where sheet_id=$2 and status='done')`, [other.id, s.id]);
+            await tx.q(`update mathscan.scan_pages g set status='replaced' where sheet_id=$1 and status='done' and not exists (select 1 from mathscan.answers x where x.page_id=g.id)`, [other.id]);
             await tx.q('update mathscan.answers set sheet_id=$2 where sheet_id=$1', [other.id, s.id]); await tx.q('update mathscan.scan_pages set sheet_id=$2 where sheet_id=$1', [other.id, s.id]); await tx.q('update mathscan.scan_pages set student_sheet=null where student_sheet=$1', [other.id]); await tx.q('delete from mathscan.sheets where id=$1', [other.id]);
           }
-          await tx.q('update mathscan.sheets set learner_ref=$2, learner_name=$3, learner_code=$4, learner_meta=$5, scope=$6, sitting=$7, held_on=$8, named=true, updated_at=now() where id=$1', [s.id, who!.ref, who!.name, who!.code, JSON.stringify(who!.meta), who!.scope, sitting, d.heldOn]);
+          await tx.q('update mathscan.sheets set learner_ref=$2, learner_name=$3, learner_code=$4, learner_meta=$5, scope=$6, sitting=$7, held_on=$8, named=true, updated_at=now() where id=$1', [s.id, who!.ref, who!.name, who!.code, JSON.stringify(who!.meta), cup ? null : who!.scope, sitting, d.heldOn]);
           await event(tx, a, 'sheet', s.id, 'named', { name: who!.name, code: who!.code });
           if (s.status !== 'finalized' && await refresh(tx, s.id) === 'ready') done.push(s.id);
         }
@@ -494,7 +526,7 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
   const students = {
     byCode: async (a: Actor, token: string) => { if (a.scope) { const p = await byToken(a, token); if (!p) throw new Problem(404, 'unknown_student', 'This student page is not from your centre.'); return { sheetId: '', token, name: p.name, code: p.code, meta: p.meta, level: '', exam: '', plain: null, pages: 0, done: [], status: '' } satisfies Found; } return view(a, async (tx) => { const s = await tx.one<SheetRow>('select * from mathscan.sheets where token=$1', [token]), e = s && await exam(tx, a, s.exam_id).catch(() => null); if (!s || !e || e.status !== 'published') throw new Problem(404, 'unknown_student', 'This student page is not known here. It may have been printed before the paper was changed.'); return found(tx, s, e); }); },
     /** No QR code on the page: look the student up by roll number or name. */
-    async search(a: Actor, q: string) { const t = q.trim().toLowerCase(); if (t.length < 2) return []; const open = await view(a, (tx) => tx.q<ExamRow>(`select * from mathscan.exams e where status='published' and deleted_at is null and ${HIDE} order by created_at desc`)), lists = new Map<string, Learner[]>(); for (const g of new Set(open.map((e) => e.group_ref))) lists.set(g, await host.listLearners(a, g));
+    async search(a: Actor, q: string) { const t = q.trim().toLowerCase(); if (t.length < 2) return []; const open = await view(a, (tx) => tx.q<ExamRow>(`select * from mathscan.exams e where status='published' and not own and deleted_at is null and ${HIDE} order by created_at desc`)), lists = new Map<string, Learner[]>(); for (const g of new Set(open.map((e) => e.group_ref))) lists.set(g, await host.listLearners(a, g));
       return open.flatMap((e) => lists.get(e.group_ref)!.filter((l) => `${l.code} ${l.name}`.toLowerCase().includes(t)).map((l) => ({ examId: e.id, exam: e.title, group: e.group_name, ref: l.ref, name: l.name, code: l.code, meta: l.meta }))).sort((x, y) => Number(y.code.toLowerCase() === t) - Number(x.code.toLowerCase() === t)).slice(0, 20); },
     async choose(a: Actor, examId: string, ref: string) { const e = await view(a, (tx) => exam(tx, a, examId)); if (e.status !== 'published') throw new Problem(409, 'not_published', 'This paper is not published.'); const l = (await host.listLearners(a, e.group_ref)).find((x) => x.ref === ref); if (!l) throw notFound('Student'); return run(a, async (tx) => found(tx, (await issue(tx, a, examId, [l]))[0]!, await exam(tx, a, examId))); },
   };

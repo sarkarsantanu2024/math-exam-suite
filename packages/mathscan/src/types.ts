@@ -23,6 +23,8 @@ export interface MathScanHost {
   hiddenGroups?(actor: Actor): Promise<string[]>;
   /** For papers without codes: students by name, code or ref, only those the actor may see, and the places a new name can belong to. */
   findPupils?(actor: Actor, by: { q: string } | { ref: string }): Promise<Pupil[]>;
+  /** Why this student cannot have a paper of this group, or null when it is fine. */
+  notFor?(actor: Actor, learnerRef: string, groupRef: string): Promise<string | null>;
   places?(actor: Actor): Promise<Places>;
   /** Optional: marks ranges that earn a grade, per level. The table to use first comes first. */
   gradeTables?(actor: Actor): Promise<import('./own').GradeTable[]>;
@@ -39,7 +41,7 @@ export interface Storage { put(key: string, data: Uint8Array): Promise<void>; ge
 
 export interface Reading { no: number; recognized: boolean; blank: boolean; candidates: { value: string; confidence: number }[]; confidence: number; flags: string[]; model_version: string }
 export type PaperAnswer = { lines: number[]; sure: number; text: string; confidence: number; flags: string[]; place: { x: number; y: number; w: number; h: number } };
-export type PaperTable = { questions: PaperAnswer[] };
+export type PaperTable = { /** the picture ends inside this table */ cut?: boolean; questions: PaperAnswer[] };
 /** Replaceable recognition backend. */
 export interface OcrProvider {
   health(): Promise<{ ok: boolean; detail: string }>;

@@ -147,6 +147,15 @@ model championships {
   ranking_rule Json      @default("{\"type\":\"strict\",\"scope\":\"championship\"}")
   venue        String?
   event_date   DateTime? @db.Date
+  stage        String?
+  subject      String?
+  zone_ids     String[]  @default([]) @db.Uuid
+  centre_ids   String[]  @default([]) @db.Uuid
+  address      String?
+  map_url      String?
+  contact_name String?
+  contact_phone String?
+  notes        String?
   created_at   DateTime  @default(now()) @db.Timestamptz
   updated_at   DateTime  @default(now()) @updatedAt @db.Timestamptz
   deleted_at   DateTime? @db.Timestamptz
@@ -155,6 +164,32 @@ model championships {
   registrations registrations[]
 
   @@index([org_id])
+}
+
+// Day and times of a shift in one championship. Times are "09:30".
+model championship_shifts {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String    @db.Uuid
+  championship_id String    @db.Uuid
+  shift_id        String    @db.Uuid
+  held_on         DateTime? @db.Date
+  report_at       String?
+  starts_at       String?
+  ends_at         String?
+
+  @@unique([championship_id, shift_id])
+}
+
+// An exam hall of one championship. shift_id null: every shift. level_ids empty: every level.
+model halls {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  org_id          String   @db.Uuid
+  championship_id String   @db.Uuid
+  name            String
+  place           String?
+  shift_id        String?  @db.Uuid
+  level_ids       String[] @default([]) @db.Uuid
+  created_at      DateTime @default(now()) @db.Timestamptz
 }
 
 model zones {
@@ -228,6 +263,7 @@ model levels {
   code            String
   sort_order      Int
   max_marks       Decimal         @default(100) @db.Decimal(8, 2)
+  rank_by         String          @default("table")
   created_at      DateTime        @default(now()) @db.Timestamptz
   updated_at      DateTime        @default(now()) @updatedAt @db.Timestamptz
   championship    championships   @relation(fields: [championship_id], references: [id])
@@ -267,6 +303,8 @@ model students {
   dob            DateTime?       @db.Date
   guardian_name  String?
   guardian_phone String?
+  class_level    String?
+  class_code     String?
   consent_at     DateTime?       @db.Timestamptz
   legacy_id      String?
   created_at     DateTime        @default(now()) @db.Timestamptz

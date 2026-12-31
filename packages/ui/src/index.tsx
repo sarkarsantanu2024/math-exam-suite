@@ -30,6 +30,8 @@ export function Messages() {
 }
 
 /** Dialog in the middle on a desk, bottom drawer on a phone: pull it down, tap the cross or press Back to close. */
+/** Goes on to another page after a sheet was closed. Closing takes a step back in the history; going on before that is done would be undone by it on a slow phone. */
+export const afterClose = (go: () => void, tries = 0): void => { setTimeout(() => (history.state?.sheet && tries < 100 ? afterClose(go, tries + 1) : go()), 20); };
 export function Sheet({ title, onClose, children, foot, onSubmit }: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode; onSubmit?: (data: FormData) => void }) {
   const ref = useRef<HTMLDialogElement>(null), close = useRef(onClose); close.current = onClose;
   useLayoutEffect(() => { const d = ref.current!; return () => { if (d.open) leave(d); }; }, []);

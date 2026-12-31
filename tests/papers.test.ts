@@ -1,6 +1,6 @@
 import { bandsProblem, createMathScan, diskStorage, fitBands, gradeOf, httpOcr, settle } from '@nexvora/mathscan';
 import { portalHost } from '@suite/mathscan-portal';
-import { addStudent, listStudents, pool, type Ctx } from '@suite/core';
+import { addStudent, listStudents, pool, publish, setLevelMax, type Ctx } from '@suite/core';
 import type { ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,5 +71,32 @@ describe('printed papers without codes', () => {
   it('keeps a paper a centre set up to that centre', async () => {
     who = teacher; const D = sums(11, 10, 3), img = (seed: number) => ownPaper({ title: 'DAILY', seed, tables: [{ sums: D, written: right(D) }] }), s = await scan(img(1), id()), d = await ok('GET', `scans/${s.id}/paper`); const day = (await ok('POST', 'papers', { scanId: s.id, title: 'Daily 1', cadence: 'daily', tables: d.tables.map((t: any) => ({ marks: 1, questions: t.questions.map((q: any) => ({ lines: q.lines })) })) })).id; await settled();
     who = other; expect((await call('GET', `exams/${day}`)).status).toBe(404); expect(await scan(img(2), id())).toMatchObject({ error_code: 'new_paper' }); who = w.owner; expect((await ok('GET', 'exams')).some((e: any) => e.id === day)).toBe(true);
+  });
+}, 90_000);
+
+describe('championship papers without codes', () => {
+  const P1 = sums(21, 10, 3), P2 = sums(22, 10, 4), truth = [...right(P1), ...right(P2)], one = (seed: number) => ownPaper({ title: 'STATE ROUND', seed, tables: [{ sums: P1, written: right(P1) }] }), two = (seed: number, wrote = right(P2)) => ownPaper({ title: 'STATE ROUND P2', seed, tables: [{ sums: P2, written: wrote }] }), tables = (d: any, marks = 2) => d.tables.map((t: any) => ({ marks, questions: t.questions.map((q: any) => ({ lines: q.lines })) }));
+  const result = async (roll: string) => (await listStudents(w.owner, { championship: w.h, q: roll })).rows[0]!, day = '2027-01-10', pick = async (roll: string) => (await ok('GET', `pupils?q=${roll}`))[0].ref; let paper: string, level: string;
+  beforeAll(async () => { who = w.owner; level = w.level('L - 2'); await setLevelMax(w.owner, level, 30); for (const [r, c] of [['C1', w.c1], ['C2', w.c2], ['C3', w.c1]] as const) await addStudent(w.owner, w.h, { name: `Champ ${r}`, roll_no: r, centre_id: c, level_id: level, shift_id: w.s1 }); });
+  it('only the head office sets one up, never above the full marks of the level', async () => {
+    const s = await scan(one(1), id(), day), d = await ok('GET', `scans/${s.id}/paper`), body = { scanId: s.id, title: 'State round L-2', level, cadence: 'championship', tables: tables(d) }; expect(d.groups.some((g: any) => g.ref === level)).toBe(true);
+    who = teacher; const t = await scan(one(2), id(), day); expect(t).toMatchObject({ error_code: 'new_paper' }); expect((await ok('GET', `scans/${t.id}/paper`)).groups).toEqual([]); expect((await call('POST', 'papers', { ...body, scanId: t.id })).status).toBe(403); who = w.owner;
+    expect((await call('POST', 'papers', { ...body, tables: tables(d).map((x: any) => ({ ...x, marks: 4 })) })).json.error.code).toBe('too_many_marks'); paper = (await ok('POST', 'papers', body)).id; await settled();
+  });
+  it('waits for every page, then marks, result and position appear by themselves', async () => {
+    const b = id(); await scan(one(3), b, day); await ok('POST', `batches/${b}`, { ref: await pick('C1'), heldOn: day }); await check(truth); expect((await result('C1')).marks).toBeNull(); // one page of the paper is not set up yet
+    const s = await scan(two(4), b, day); expect(s).toMatchObject({ error_code: 'new_paper' }); await ok('POST', 'papers', { scanId: s.id, title: 'State round L-2', level, cadence: 'championship', addTo: paper, tables: tables(await ok('GET', `scans/${s.id}/paper`), 1) }); await settled(); await check(truth); expect(await result('C1')).toMatchObject({ marks: 30, position: 1, source: 'external' });
+    const c = id(), wrote = right(P2); wrote[0] = ''; await scan(one(5), c, day); await scan(two(6, wrote), c, day); await ok('POST', `batches/${c}`, { ref: await pick('C2'), heldOn: day }); const now = [...truth]; now[10] = ''; await check(now); expect(await result('C2')).toMatchObject({ marks: 29, position: 2 }); // no button in between
+  });
+  it('refuses a typed name, a student of another level and a second copy', async () => {
+    const b = id(); await scan(one(7), b, day); expect((await call('POST', `batches/${b}`, { name: 'Typed Child', place: w.c1, heldOn: day })).json.error.code).toBe('not_registered'); expect((await call('POST', `batches/${b}`, { ref: await pick('C1'), heldOn: day })).json.error.code).toBe('already_checked');
+    expect((await call('POST', `batches/${b}`, { ref: await pick('B1'), heldOn: day })).json.error.message).toContain('registered in L - 1, but the paper is for L - 2'); // told at once, before anything is saved
+    const early = id(); await ok('POST', `batches/${early}`, { ref: await pick('B1'), heldOn: day }); expect(await scan(one(9), early, day)).toMatchObject({ status: 'done', named: false }); expect((await result('B1')).marks).toBeNull(); // chosen before the scan: asked again
+    await ok('POST', `batches/${b}`, { ref: await pick('C3'), heldOn: day }); await scan(two(8), b, day); await check(truth); expect(await result('C3')).toMatchObject({ marks: 30, position: 1 });
+  });
+  it('stays hidden from centres until published; reopening takes the marks back', async () => {
+    who = teacher; expect((await ok('GET', 'exams')).some((e: any) => e.id === paper)).toBe(false); expect((await call('GET', `exams/${paper}`)).status).toBe(404); expect((await ok('GET', 'reports/results')).rows.some((r: any) => /^C\d$/.test(r.code))).toBe(false); expect((await listStudents(teacher, { championship: w.h, q: 'C1' })).rows[0]!.marks).toBeNull(); who = w.owner;
+    const sheet = (await ok('GET', 'scans')).items.find((x: any) => x.learner_code === 'C2').sheet_id; await ok('POST', `sheets/${sheet}/reopen`); expect((await result('C2')).marks).toBeNull(); await ok('POST', `sheets/${sheet}/finalize`); expect(await result("C2")).toMatchObject({ marks: 29, position: 3 });
+    await publish(w.owner, { championship: w.h, level: null, shift: null }, true); expect((await listStudents(teacher, { championship: w.h, q: 'C1' })).rows[0]).toMatchObject({ marks: 30, position: 1 }); expect((await call('POST', `sheets/${sheet}/reopen`)).status).toBe(409);
   });
 }, 90_000);
