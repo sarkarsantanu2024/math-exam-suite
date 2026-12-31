@@ -1,0 +1,12 @@
+import { expect, test } from '@playwright/test'; import { signIn } from './helpers';
+test('the PIN is filled in, can be shown, and follows a change', async ({ page, browser }, info) => {
+  const user = `pin${Date.now()}${info.project.name[0]}`; await page.goto('/signup'); await page.getByRole('button', { name: 'Single centre' }).click(); await page.getByLabel('Centre name').fill('Pin Test Centre'); await page.getByLabel('Username').fill(user);
+  const pin = page.locator('input[name=pin]'); await pin.fill('4826'); await page.locator('input[name=confirm]').fill('4826'); await expect(pin).toHaveAttribute('type', 'password'); await page.locator('label', { has: pin }).getByRole('button', { name: 'Show' }).click(); await expect(pin).toHaveAttribute('type', 'text');
+  await page.getByRole('button', { name: 'Create centre account' }).click(); await page.getByRole('link', { name: 'Continue' }).click(); await page.waitForURL((u) => u.pathname === '/'); await page.goto('/account');
+  const now = page.locator('input[name=current]'), eye = page.locator('#secret .eye'); await expect(now).toHaveValue('4826'); await expect(now).toHaveAttribute('type', 'password'); await expect(eye).toHaveCount(3);
+  await eye.first().click(); await expect(now).toHaveAttribute('type', 'text'); await page.screenshot({ path: `.data/shots/account-${info.project.name}.png`, fullPage: true });
+  const [a, b] = await Promise.all([page.locator('.account > div').nth(0).boundingBox(), page.locator('.account > div').nth(1).boundingBox()]); if (info.project.name === 'desktop') expect(b!.x).toBeGreaterThan(a!.x + a!.width); else expect(b!.y).toBeGreaterThan(a!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); expect(await page.evaluate(() => document.cookie)).not.toContain('pin=');
+  await page.locator('input[name=next]').fill('1357'); await page.locator('input[name=confirm]').fill('1357'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await expect(page.getByText('Changed. Other devices are signed out')).toBeVisible(); await expect(now).toHaveValue('1357'); await expect(page.locator('input[name=next]')).toHaveValue('');
+  await page.reload(); await expect(now).toHaveValue('1357'); const other = await (await browser.newContext()).newPage(); await signIn(other, user, '1357'); await other.goto('/account'); await expect(other.locator('input[name=current]')).toHaveValue('1357'); await other.close();
+});

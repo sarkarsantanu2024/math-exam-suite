@@ -1,5 +1,5 @@
 'use client';
-import type { Teacher } from '@suite/core'; import { ask, Empty, Field, List, Sheet } from '@nexvora/ui'; import { Plus } from 'lucide-react'; import { useState } from 'react'; import { addTeacher, newTeacherPin, removeTeacher } from '@/lib/actions'; import { useAct } from '@/lib/use'; import { UsernameField, useUsername } from '@/ui/username'; import { showUsername } from '@suite/core/username';
+import type { Teacher } from '@suite/core'; import { ask, Empty, Field, List, Sheet } from '@nexvora/ui'; import { Plus } from 'lucide-react'; import { useState } from 'react'; import { addTeacher, newTeacherPin, removeTeacher } from '@/lib/actions'; import { useAct } from '@/lib/use'; import { Secret } from '@/ui/secret'; import { UsernameField, useUsername } from '@/ui/username'; import { showUsername } from '@suite/core/username';
 type Slip = { name: string; username: string; pin: string };
 export function Teachers({ rows }: { rows: Teacher[] }) {
   const [add, setAdd] = useState(false), [open, setOpen] = useState<Teacher | null>(null), [slip, setSlip] = useState<Slip | null>(null), then = (s: Slip) => { setAdd(false); setOpen(null); setTimeout(() => setSlip(s), 80); };
@@ -10,7 +10,7 @@ export function Teachers({ rows }: { rows: Teacher[] }) {
 }
 function Add({ onClose, onDone }: { onClose: () => void; onDone: (s: Slip) => void }) {
   const [busy, act] = useAct(), un = useUsername();
-  return <Sheet title="Add teacher" onClose={onClose} onSubmit={async (f) => { const r = await act(() => addTeacher(f)); if (r) onDone({ name: String(f.get('name')), ...r.data }); }} foot={<button className="x-btn p" disabled={busy}>Make login</button>}><div className="x-stack"><Field label="Name"><input className="x-in" name="name" required minLength={2} value={un.name} onChange={un.onName} autoComplete="off" /></Field><UsernameField {...un.field} hint="Filled in for you. Change it if you like." /><Field label="4 digit PIN"><input className="x-in x-pin" name="pin" inputMode="numeric" pattern="\d{4}" title="4 digits" maxLength={4} required autoComplete="off" /></Field><p className="x-soft x-sm">A teacher checks copies of your centre and sees its students and results, nothing of other centres.</p></div></Sheet>;
+  return <Sheet title="Add teacher" onClose={onClose} onSubmit={async (f) => { const r = await act(() => addTeacher(f)); if (r) onDone({ name: String(f.get('name')), ...r.data }); }} foot={<button className="x-btn p" disabled={busy}>Make login</button>}><div className="x-stack"><Field label="Name"><input className="x-in" name="name" required minLength={2} value={un.name} onChange={un.onName} autoComplete="off" /></Field><UsernameField {...un.field} hint="Filled in for you. Change it if you like." /><Field label="4 digit PIN"><Secret pin open name="pin" autoComplete="off" /></Field><p className="x-soft x-sm">A teacher checks copies of your centre and sees its students and results, nothing of other centres.</p></div></Sheet>;
 }
 function One({ t, onClose, onDone }: { t: Teacher; onClose: () => void; onDone: (s: Slip) => void }) {
   const [busy, act] = useAct();

@@ -1,6 +1,6 @@
 # Exam Portal with MathScan
 
-Runs abacus, Vedic maths and school maths competitions: centres and zones, registration, admit cards, marks, grade tables, ranking, results, certificates and reports. MathScan is a separate module that prints answer sheets, reads them from photos and saves each student's marks.
+Runs abacus, Vedic maths and school maths competitions: centres and zones, registration, marks, grade tables, ranking, results, certificates and reports. MathScan is a separate module that prints answer sheets, reads them from photos and saves each student's marks.
 
 ## Run it on this computer
 

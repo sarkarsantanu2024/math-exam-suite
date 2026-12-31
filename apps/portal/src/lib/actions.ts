@@ -18,12 +18,14 @@ const run = <T>(fn: (c: core.Ctx) => Promise<T>) => safe(async () => { const c =
 const obj = (f: FormData) => Object.fromEntries([...f.keys()].map((k) => [k, k === 'shift_ids' ? f.getAll(k).filter(Boolean) : f.get(k)]));
 
 // ---- signing in ----
-export const signIn = async (id: string, pin: string) => safe(async () => { const r = await core.signIn(id, pin, await clientIp(), await headers()); (await cookies()).delete('org'); (await cookies()).delete('champ'); return r; });
-export const signUp = async (f: FormData) => safe(async () => { await core.signUp(obj(f), await clientIp()); await core.signIn(String(f.get('phone')), String(f.get('pin')), await clientIp(), await headers()); });
-export const signUpCentre = async (f: FormData) => safe(async () => { const r = await core.signUpCentre(obj(f), await clientIp()); await core.signIn(r.username, String(f.get('pin')), await clientIp(), await headers()); return r; });
-export const signOut = async () => safe(async () => { await core.auth.api.signOut({ headers: await headers() }); (await cookies()).delete('org'); (await cookies()).delete('champ'); });
+/** Keeps the PIN, sealed, on this device only (see myPin). The super admin's password is never kept. */
+const holdPin = async (u: { id: string; super: boolean }, pin: string) => { const c = await cookies(); if (u.super) c.set('pin', '', { path: '/account', maxAge: 0 }); else c.set('pin', core.sealPin(u.id, pin), { ...ONE_YEAR, path: '/account', secure: (await headers()).get('x-forwarded-proto') === 'https' }); };
+export const signIn = async (id: string, pin: string) => safe(async () => { const r = await core.signIn(id, pin, await clientIp(), await headers()); await holdPin(r, pin); (await cookies()).delete('org'); (await cookies()).delete('champ'); return r; });
+export const signUp = async (f: FormData) => safe(async () => { await core.signUp(obj(f), await clientIp()); await holdPin(await core.signIn(String(f.get('phone')), String(f.get('pin')), await clientIp(), await headers()), String(f.get('pin'))); });
+export const signUpCentre = async (f: FormData) => safe(async () => { const r = await core.signUpCentre(obj(f), await clientIp()); await holdPin(await core.signIn(r.username, String(f.get('pin')), await clientIp(), await headers()), String(f.get('pin'))); return r; });
+export const signOut = async () => safe(async () => { await core.auth.api.signOut({ headers: await headers() }); (await cookies()).set('pin', '', { path: '/account', maxAge: 0 }); (await cookies()).delete('org'); (await cookies()).delete('champ'); });
 const me = async () => { const u = await getUser(); if (!u) throw new core.AppError('Please sign in again.', 401); return u; };
-export const changePin = async (f: FormData) => safe(async () => { const u = await me(); if (f.get('next') !== f.get('confirm')) throw new core.AppError('The two new entries are not the same.'); await core.changeOwnPin(u, u.token, String(f.get('current')), String(f.get('next'))); });
+export const changePin = async (f: FormData) => safe(async () => { const u = await me(); if (f.get('next') !== f.get('confirm')) throw new core.AppError('The two new entries are not the same.'); await core.changeOwnPin(u, u.token, String(f.get('current')), String(f.get('next'))); await holdPin(u, String(f.get('next'))); revalidatePath('/account'); });
 export const saveContact = async (f: FormData) => safe(async () => { const u = await me(); await core.setContact(u.id, String(f.get('email') ?? '')); revalidatePath('/account'); });
 export const openOrg = async (id: string) => safe(async () => { (await cookies()).set('org', id, ONE_YEAR); (await cookies()).delete('champ'); revalidatePath('/', 'layout'); });
 export const leaveOrg = async () => safe(async () => { (await cookies()).delete('org'); (await cookies()).delete('champ'); revalidatePath('/', 'layout'); });
@@ -73,6 +75,8 @@ export const setStatus = async (ids: string[], s: 'approved' | 'pending') => run
 export const archiveStudent = async (id: string) => run((c) => core.archiveStudent(c, id));
 export const uploadImport = async (ch: string, kind: core.Kind, f: FormData) => run(async (c) => { const file = f.get('file'); if (!(file instanceof File) || !file.size) throw new core.AppError('Choose a file.'); return core.previewImport(c, ch, kind, file.name, new Uint8Array(await file.arrayBuffer())); });
 export const importCentres = async (o: { zone?: string; update?: boolean; save?: boolean }, f: FormData) => run(async (c) => { const file = f.get('file'); if (!(file instanceof File) || !file.size) throw new core.AppError('Choose a file.'); return core.importCentres(c, file.name, new Uint8Array(await file.arrayBuffer()), o); });
+export const saveCentrePhone = async (id: string, phone: string) => run((c) => core.saveCentrePhone(c, id, phone));
+export const importCentrePhones = async (f: FormData) => run(async (c) => { const file = f.get('file'); if (!(file instanceof File) || !file.size) throw new core.AppError('Choose a file.'); return core.importCentrePhones(c, file.name, new Uint8Array(await file.arrayBuffer())); });
 export const commitImport = async (id: string) => run((c) => core.commitImport(c, id));
 export const rollbackImport = async (id: string) => run((c) => core.rollbackImport(c, id));
 

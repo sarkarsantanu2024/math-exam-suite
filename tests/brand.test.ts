@@ -1,4 +1,4 @@
-import { admitCards, addStudent, certificates, contextsFor, db, enterMarks, pool, publicBrand, publicLogo, publish, saveBrand, setOrgStatus, signIn, signUp, signUpCentre, superContext, updateOrg } from '@suite/core';
+import { addStudent, certificates, contextsFor, db, enterMarks, pool, publicBrand, publicLogo, publish, saveBrand, setOrgStatus, signIn, signUp, signUpCentre, superContext, updateOrg } from '@suite/core';
 import { randomInt, randomUUID } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import pg from 'pg';
@@ -19,7 +19,7 @@ describe('company logo', () => {
     const w = await world('Logo'), slug = w.owner.org.slug, one = png(60, 20); await saveBrand(w.owner, { primary_color: '#0B3D91', logo: one });
     const centre = await w.member('centre_admin', { centre_id: w.c1 }), b = (await publicBrand(slug.toUpperCase()))!; expect(centre.org).toMatchObject({ primary_color: '#0b3d91', logo: b.logo }); expect(b).toEqual({ name: w.owner.org.name, slug, primary_color: '#0b3d91', logo: expect.stringMatching(/^[0-9a-f]{12}$/) }); expect(Buffer.from((await publicLogo(slug))!.data).equals(Buffer.from(one))).toBe(true);
     const me = (await contextsFor({ id: w.owner.userId, name: 'O' }))[0]!, s = await addStudent(me, w.h, { name: 'Kid', centre_id: w.c1, level_id: w.level('BASIC'), shift_id: w.s1 }); await enterMarks(me, { registration_id: s.id, marks: 50 }); await publish(me, { championship: w.h, level: null, shift: null }, true);
-    for (const f of [admitCards, certificates]) expect(Buffer.from(await f(me, { championship: w.h }, null)).toString('latin1')).toContain('/Subtype /Image');
+    for (const f of [certificates]) expect(Buffer.from(await f(me, { championship: w.h }, null)).toString('latin1')).toContain('/Subtype /Image');
     await saveBrand(me, { primary_color: '#0b3d91' }); expect((await publicBrand(slug))!.logo).toBe(b.logo); await saveBrand(me, { primary_color: '#0b3d91', logo: png(30, 30) }); expect((await publicBrand(slug))!.logo).not.toBe(b.logo);
     await updateOrg(me, { name: 'Renamed', roll_pattern: 'G-{n:3}' }); expect(await publicBrand(slug)).toMatchObject({ name: 'Renamed', primary_color: '#0b3d91' });
     await saveBrand(me, { primary_color: '#0b3d91', logo: null }); expect((await publicBrand(slug))!.logo).toBeNull(); expect(await publicLogo(slug)).toBeNull();

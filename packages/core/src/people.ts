@@ -49,7 +49,7 @@ export async function signIn(idIn: string, secret: string, ip: string, headers: 
   try { await rateLimit(key, 5, 900); } catch { throw new AppError('Too many wrong tries. This login is locked for 15 minutes. Your organiser can reset the PIN.', 429); }
   if (!u) throw new AppError(WRONG, 401);
   try { await auth.api.signInEmail({ body: { email: u.email, password: secret }, headers }); } catch (e: any) { if (e?.status === 'UNAUTHORIZED' || e?.statusCode === 401) throw new AppError(WRONG, 401); throw e; }
-  await prisma.$executeRaw`select clear_rate_limit(${key})`; return { super: !!u.super_admin };
+  await prisma.$executeRaw`select clear_rate_limit(${key})`; return { id: u.id as string, super: !!u.super_admin };
 }
 async function setSecret(userId: string, secret: string, keepSession?: string) {
   const hash = await (await auth.$context).password.hash(secret); await pool.query(`update account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [userId, hash]);

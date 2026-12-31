@@ -1,6 +1,7 @@
 export * from './db';
 export * from './auth';
 export * from './people';
+export { openPin, sealPin } from './pins';
 export * from './permissions';
 export * from './grades';
 export * from './notify';

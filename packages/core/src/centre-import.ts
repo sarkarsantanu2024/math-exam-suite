@@ -2,6 +2,7 @@ import { tablesXlsx } from '@nexvora/print';
 import { z } from 'zod';
 import { AppError, audit, db, need, type Ctx } from './db';
 import { readRows, shiftKey, type ImportCol } from './imports';
+import { Phone } from './people';
 import { CENTRE_KINDS, levelKey } from './setup';
 
 const COLS: ImportCol[] = [
@@ -36,3 +37,13 @@ export async function importCentres(ctx: Ctx, filename: string, file: Uint8Array
   }, 60_000).catch((e: any) => { if (e?.code === 'P2002' || /duplicate key/i.test(String(e?.message))) throw new AppError('One of these centre codes was added in the meantime. Check the file again.'); throw e; });
 }
 export type CentreImportResult = Awaited<ReturnType<typeof importCentres>>;
+
+/** The WhatsApp number of one centre. Empty takes it away. */
+export const saveCentrePhone = async (ctx: Ctx, id: string, phoneIn: string) => { need(ctx, 'setup.manage'); const phone = phoneIn.trim() ? Phone.parse(phoneIn) : null; return db(ctx, async (tx) => { await tx.centres.update({ where: { id: z.uuid().parse(id) }, data: { phone } }); await audit(tx, ctx, 'centre.phone', 'centre', id); return { phone }; }); };
+/** Numbers of many centres from a list with centre code and phone. Rows without a number are passed over; a wrong number or an unknown code is reported and changes nothing. */
+export async function importCentrePhones(ctx: Ctx, filename: string, file: Uint8Array) { need(ctx, 'setup.manage');
+  const raw = await readRows([{ ...COLS.find((c) => c.key === 'code')! }, { ...COLS.find((c) => c.key === 'phone')!, names: ['phone', 'mobile', 'phoneno', 'phonenumber', 'mobileno', 'mobilenumber', 'whatsapp', 'whatsappno', 'whatsappnumber', 'wa', 'wano', 'wanumber'], required: true }], filename, file);
+  return db(ctx, async (tx) => { const all = await tx.centres.findMany({ select: { id: true, code: true, phone: true } }), bare = (s: string) => s.trim().toUpperCase().replace(/^0+(?=\d)/, ''), by = new Map<string, typeof all>(); for (const c of all) by.set(bare(c.code), [...(by.get(bare(c.code)) ?? []), c]);
+    const bad: string[] = [], set = new Map<string, string>(); let same = 0;
+    raw.forEach((r, i) => { if (!r.phone) return; const hit = by.get(bare(r.code!)) ?? [], c = hit.find((x) => x.code.toUpperCase() === r.code!.toUpperCase()) ?? (hit.length === 1 ? hit[0] : undefined), p = Phone.safeParse(r.phone); if (!c) bad.push(`Row ${i + 2}: centre ${r.code || 'without code'} is not known`); else if (!p.success) bad.push(`Row ${i + 2}, centre ${c.code}: ${r.phone} is not a 10 digit mobile number`); else if (c.phone === p.data) same++; else set.set(c.id, p.data); });
+    for (const [id, phone] of set) await tx.centres.update({ where: { id }, data: { phone } }); if (set.size) await audit(tx, ctx, 'centre.phones', 'centre', null, { saved: set.size }); return { saved: set.size, same, bad }; }); }

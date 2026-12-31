@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AppError, audit, db, need, type Ctx, type Tx } from './db';
 
-/** Where and when a championship takes place. Admit cards and the centres' own screen show the same details. */
+/** Where and when a championship takes place. The centres' own screen shows it. */
 export type ShiftDay = { shift_id: string; name: string; held_on: string | null; report_at: string | null; starts_at: string | null; ends_at: string | null; /** in words, or null while nothing is set */ text: string | null };
 export type Hall = { id: string; name: string; place: string | null; shift_id: string | null; level_ids: string[] };
 export type ExamDay = { shifts: ShiftDay[]; halls: Hall[] };

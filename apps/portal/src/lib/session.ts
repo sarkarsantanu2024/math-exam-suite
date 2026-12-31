@@ -1,5 +1,5 @@
 import 'server-only';
-import { auth, can, contextsFor, listChampionships, pool, superContext, waitingFor, type Action, type Ctx } from '@suite/core';
+import { auth, can, contextsFor, listChampionships, openPin, pool, superContext, waitingFor, type Action, type Ctx } from '@suite/core';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
@@ -9,6 +9,8 @@ export const getUser = cache(async () => {
   const { rows: [u] } = await pool.query('select super_admin, username, phone, contact_email from "user" where id = $1', [s.user.id]);
   return { id: s.user.id, name: s.user.name, token: s.session.token, super: !!u?.super_admin, username: u?.username as string | null, phone: u?.phone as string | null, email: u?.contact_email as string | null };
 });
+/** The PIN this person signed in with on this device, to fill it in on the account page. A sealed cookie that scripts cannot read; it is not kept in the database. */
+export const myPin = async (userId: string) => openPin(userId, (await cookies()).get('pin')?.value ?? null);
 /** Every company this person may open, and the one that is open now. */
 export const getCtx = cache(async (): Promise<Ctx | null> => {
   const u = await getUser(); if (!u) return null; const chosen = (await cookies()).get('org')?.value;

@@ -11,5 +11,7 @@ export default {
   serverExternalPackages: ['pg', 'pdfkit', 'exceljs', '@prisma/client', '@prisma/adapter-pg', 'better-auth'],
   turbopack: { root }, outputFileTracingRoot: root, poweredByHeader: false, devIndicators: false,
   experimental: { serverActions: { bodySizeLimit: '10mb' } },
+  // the address Vercel gives works too, but people belong on the app's own one: sign-in, installed app and links stay together there
+  redirects: async () => (process.env.APP_URL?.startsWith('https') ? [{ source: '/:path((?!api/|_next/|sw\\.js).*)', has: [{ type: 'host', value: 'exam-portal-plum-two.vercel.app' }], destination: `${process.env.APP_URL.replace(/\/+$/, '')}/:path`, permanent: false }] : []),
   headers: async () => [{ source: '/(.*)', headers: [{ key: 'Content-Security-Policy', value: csp }, { key: 'X-Content-Type-Options', value: 'nosniff' }, { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' }, { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=()' }, ...(process.env.APP_URL?.startsWith('https') ? [{ key: 'Strict-Transport-Security', value: 'max-age=31536000' }] : [])] }, { source: '/sw.js', headers: [{ key: 'Cache-Control', value: 'no-cache' }] }],
 } satisfies NextConfig;
