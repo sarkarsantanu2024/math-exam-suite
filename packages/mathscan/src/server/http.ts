@@ -55,6 +55,7 @@ export function createHandler(opts: { host: MathScanHost; svc: Service; basePath
     ['PUT', 'papers/:id/grades', 'scan', async ({ a, p, body }) => svc.papers.grades(a, p[0]!, await body(BandsIn))],
     ['DELETE', 'papers/:id', 'scan', ({ a, p }) => svc.papers.remove(a, p[0]!)],
     ['POST', 'scans/:id/retry', 'scan', async ({ a, p }) => { await svc.scans.retry(a, p[0]!); kick(a); }],
+    ['POST', 'scans/:id/replace', 'review', async ({ a, p }) => { await svc.scans.replace(a, p[0]!); kick(a); }],
     ['POST', 'scans/:id/next', 'scan', async ({ a, p, body }) => { await svc.scans.next(a, p[0]!, (await body(z.object({ batch: uuid }))).batch); kick(a); }],
     ['POST', 'scans/:id/assign', 'review', async ({ a, p, body }) => { const b = await body(z.object({ sheetId: uuid, page: z.number().int().min(0) })); await svc.scans.assign(a, p[0]!, b.sheetId, b.page); kick(a); }],
     ['DELETE', 'scans/:id', 'scan', ({ a, p }) => svc.scans.discard(a, p[0]!)],

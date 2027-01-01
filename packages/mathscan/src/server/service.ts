@@ -213,7 +213,8 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
     } finally { busy.delete(lane); }
   }
   async function processPage(a: Actor, p: any): Promise<'ok' | 'outage'> {
-    const fail = (code: string, msg: string) => run(a, (tx) => tx.q(`update mathscan.scan_pages set status='failed', error_code=$2, error=$3, processed_at=now() where id=$1`, [p.id, code, msg])).then(() => tell(a, { kind: 'scan_failed', title: 'A scanned page needs attention', body: `${p.filename}: ${msg}`, path: 'scan', groupRef: group, userId: p.created_by }));
+    const over = !!p.raw_response?.replace; // the person said yes: this scan takes the place of the earlier one
+    const fail = (code: string, msg: string, sheet?: string) => run(a, (tx) => tx.q(`update mathscan.scan_pages set status='failed', error_code=$2, error=$3, student_sheet=coalesce($4, student_sheet), processed_at=now() where id=$1`, [p.id, code, msg, sheet ?? null])).then(() => tell(a, { kind: 'scan_failed', title: 'A scanned page needs attention', body: `${p.filename}: ${msg}`, path: 'scan', groupRef: group, userId: p.created_by }));
     let group: string | undefined; try {
       let flat: Uint8Array, target: { token: string; page: number } | null = null, plain = false, sharp = p.sharpness, corners = p.corners as number;
       if (p.flat_key && p.sheet_id) { // assigned by hand after an unreadable QR
@@ -237,13 +238,13 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
         const e = await exam(tx, a, sheet.exam_id); return { sheet, e, qs: await questions(tx, e.id) };
       });
       group = found?.e.group_ref; if (!found || p.hidden_groups.includes(group) || found.e.status !== 'published' || target.page >= found.e.layout!.pages) { await fail('unknown_sheet', 'This sheet does not belong to a published exam here. It may have been printed before the paper was changed.'); return 'ok'; }
-      if (found.sheet.status === 'finalized') { await fail('already_final', `${found.sheet.learner_name} already has a final result. Reopen the sheet first if this scan should replace it.`); return 'ok'; }
+      if (found.sheet.status === 'finalized' && !over) { await fail('already_final', `${found.sheet.learner_name} already has a result for ${found.e.title}.`, found.sheet.id); return 'ok'; }
       const regions = found.e.layout!.regions.filter((r) => r.page === target!.page), readings = await ocr.read(flat, regions, corners);
       const byNo = new Map(found.qs.map((q) => [q.no, q])), got = new Map(readings.map((r) => [r.no, r]));
       const status = await run(a, async (tx) => {
         const s = await tx.one<SheetRow>('select * from mathscan.sheets where id=$1 for update', [found.sheet.id]);
-        if (s!.status === 'finalized') throw new PageProblem('already_final', `${s!.learner_name} already has a final result.`);
-        if (plain && !p.retake && await tx.one(`select 1 from mathscan.scan_pages where sheet_id=$1 and page_no=$2 and id<>$3 and status='done'`, [s!.id, target!.page, p.id])) throw new PageProblem('page_taken', `Page ${target!.page + 1} of ${s!.learner_name} was already scanned. If this sheet belongs to the next student, choose that student.`);
+        if (s!.status === 'finalized') { if (!over) throw new PageProblem('already_final', `${s!.learner_name} already has a result for ${found.e.title}.`, s!.id); await tx.q('delete from mathscan.results where sheet_id=$1', [s!.id]); } // the first page of the new copy was quicker
+        if (plain && !p.retake && await tx.one(`select 1 from mathscan.scan_pages where sheet_id=$1 and page_no=$2 and id<>$3 and status='done'`, [s!.id, target!.page, p.id])) throw new PageProblem('page_taken', `Page ${target!.page + 1} of ${s!.learner_name} was already scanned. If this sheet belongs to the next student, choose that student.`, s!.id);
         await tx.q(`update mathscan.scan_pages set status='replaced' where sheet_id=$1 and page_no=$2 and id<>$3 and status='done'`, [s!.id, target!.page, p.id]);
         await tx.q(`update mathscan.scan_pages set status='done', sheet_id=$2, page_no=$3, raw_response=$4, error=null, error_code=null, processed_at=now() where id=$1`, [p.id, s!.id, target!.page, JSON.stringify(readings)]);
         for (const region of regions) {
@@ -261,7 +262,7 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
       if (status === 'review') await tell(a, { kind: 'review', title: 'Answers to check', body: `${found.sheet.learner_name} (${found.sheet.learner_code}), ${found.e.title}: some answers were not clear.`, path: 'review', groupRef: found.e.group_ref });
       return 'ok';
     } catch (e: any) {
-      if (e instanceof PageProblem) { await fail(e.code, e.message); return 'ok'; }
+      if (e instanceof PageProblem) { await fail(e.code, e.message, e.sheet); return 'ok'; }
       const down = e instanceof TypeError || e?.name === 'TimeoutError'; // fetch could not reach the service
       if (!down && p.attempts >= 3) { console.error('[mathscan] page failed', p.id, e); await fail('processing_error', 'This page could not be processed. Try again.'); return 'ok'; }
       await run(a, (tx) => tx.q(`update mathscan.scan_pages set status='queued', locked_at=null, attempts=attempts-$2, error=$3 where id=$1`, [p.id, down ? 1 : 0, down ? 'Waiting for the reading service' : null]));
@@ -291,9 +292,16 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
     list: async (a: Actor, limit = 60) => { const grade = await grader(a), r = await view(a, async (tx) => ({
       counts: await tx.one(`select count(*) filter (where status in ('queued','processing'))::int as working, count(*) filter (where status='failed')::int as failed from mathscan.scan_pages`),
       items: await tx.q(`select p.id, p.filename, p.status, p.error, p.error_code, p.page_no, p.created_at, p.created_by_name, p.flat_key is not null as flat, (select t.learner_name from mathscan.sheets t where t.id=p.student_sheet) as student_name, p.student_sheet, s.id as sheet_id, s.learner_name, s.learner_code, s.status as sheet_status, e.title as exam_title, e.group_ref, e.group_name, e.settings->'bands' as bands, p.batch, e.own, s.named, s.held_on::text, s.learner_meta,
-        (select count(*)::int from mathscan.answers x where x.page_id=p.id and x.state='review') as to_check, case when e.own then (select count(*)::int from mathscan.answers x where x.sheet_id=s.id) end as have, case when e.own then (select count(*)::int from mathscan.questions q where q.exam_id=e.id) end as need, r.marks, r.max_marks, r.delivery
+        (select count(*)::int from mathscan.answers x where x.page_id=p.id and x.state='review') as to_check, case when e.own then (select count(*)::int from mathscan.answers x where x.sheet_id=s.id) end as have, case when e.own then (select count(*)::int from mathscan.questions q where q.exam_id=e.id) end as need, r.marks, r.max_marks, r.delivery, r.delivery_error,
+        case when p.status='failed' and p.error_code in ('already_final','page_taken') then (select jsonb_build_object('id', t.id, 'name', t.learner_name, 'code', t.learner_code, 'exam', x.title, 'marks', o.marks, 'max', o.max_marks) from mathscan.sheets t join mathscan.exams x on x.id=t.exam_id left join mathscan.results o on o.sheet_id=t.id where t.id=p.student_sheet) end as there
         from mathscan.scan_pages p left join mathscan.sheets s on s.id=p.sheet_id left join mathscan.exams e on e.id=s.exam_id left join mathscan.results r on r.sheet_id=s.id where p.status<>'replaced' and (e.id is null or ${HIDE}) order by p.created_at desc limit $1`, [limit]) })); return { ...r, items: r.items.map(({ bands, group_ref, group_name, ...p }: any) => ({ ...p, grade: grade({ ...p, bands, group_ref, group_name, learner_meta: p.learner_meta ?? {} }) })) }; },
     retry: (a: Actor, id: string) => run(a, async (tx) => { const r = await tx.q(`update mathscan.scan_pages set status='queued', attempts=0, error=null, error_code=null where id=$1 and status='failed' returning id`, [id]); if (!r.length) throw notFound('Failed scan'); }),
+    /** The student already has a result and the person chose the new scan: every waiting page of it takes the place of the old one. */
+    async replace(a: Actor, id: string) {
+      const p = await run(a, (tx) => tx.one(`select p.student_sheet as sheet, s.status from mathscan.scan_pages p join mathscan.sheets s on s.id=p.student_sheet where p.id=$1 and p.status='failed' and p.error_code in ('already_final','page_taken')`, [id])); if (!p) throw notFound('Failed scan');
+      if (p.status === 'finalized') await sheets.reopen(a, p.sheet); // takes the marks back first, and refuses when they are published
+      await run(a, async (tx) => { await tx.q(`update mathscan.scan_pages set status='queued', attempts=0, error=null, error_code=null, retake=true, raw_response=coalesce(raw_response, '{}'::jsonb) || '{"replace":true}'::jsonb where student_sheet=$1 and status='failed' and error_code in ('already_final','page_taken')`, [p.sheet]); await event(tx, a, 'sheet', p.sheet, 'replaced_by_scan', { scan: id }); });
+    },
     /** Pictures of the next student that were taken before Stop: they become a copy of their own. */
     next: (a: Actor, id: string, batch: string) => run(a, async (tx) => {
       const p = await tx.one(`select p.batch, b.held_on::text as day, b.scope from mathscan.scan_pages p join mathscan.batches b on b.id=p.batch where p.id=$1 and p.status='failed' and p.error_code='other_student'`, [id]); if (!p) throw notFound('Failed scan');
@@ -396,7 +404,7 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
     const alone = p.filename.startsWith('auto-'), drop = () => run(a, (tx) => tx.q(`update mathscan.scan_pages set status='replaced', processed_at=now() where id=$1`, [p.id]));
     if (!r) { if (alone) await drop(); else await fail('corners_missing', 'No sums or corner marks were found on this picture. Hold the phone over the answer sheet, flat and in good light.'); return 'ok'; }
     const key = p.original_key.replace(/\.\w+$/, '.flat.jpg'); await storage.put(key, r.image);
-    await run(a, (tx) => tx.q('update mathscan.scan_pages set flat_key=$2, raw_response=$3 where id=$1', [p.id, key, JSON.stringify({ width: r.width, height: r.height, tables: r.tables, ...(p.raw_response?.skip && { skip: true }) })]));
+    await run(a, (tx) => tx.q('update mathscan.scan_pages set flat_key=$2, raw_response=$3 where id=$1', [p.id, key, JSON.stringify({ width: r.width, height: r.height, tables: r.tables, ...(p.raw_response?.skip && { skip: true }), ...(p.raw_response?.replace && { replace: true }) })]));
     const { papers, scope } = await run(a, async (tx) => ({ papers: await ownExams(tx), scope: p.scope ?? (p.batch ? (await tx.one('select scope from mathscan.batches where id=$1', [p.batch]))?.scope : null) as string | null }));
     const m = matchPaper(r.tables, papers.filter((e) => !p.hidden_groups.includes(e.group_ref) && (!e.scope || !scope || e.scope === scope) && !(e.cadence === CUP && p.scope)).map((e) => ({ id: e.id, layout: e.layout as OwnLayout })));
     if (!m) { if (r.tables.some((t) => !t.cut)) await fail('new_paper', 'This paper is new here. Set it up once, then all its copies are checked by themselves.'); else if (alone) await drop(); else await fail('part_missing', 'Only the edge of a table is on this picture. Move the phone so that a whole table is in it.'); return 'ok'; }
@@ -416,11 +424,12 @@ export function createService({ host, storage, ocr, withTenant }: Deps) {
       const fresh = shown.filter((x) => !x.old), both = shown.filter((x) => x.was && clear(x.was) && clear(x.read)), differ = both.filter((x) => canonical(x.was!.text) !== canonical(x.read.text));
       // Stop was forgotten between two students, or the next student's page slipped in: never mixed into one result.
       if (!p.retake && ((differ.length >= 3 && differ.length >= 0.3 * both.length) || await tx.one(`select 1 from mathscan.scan_pages where batch=$1 and id<>$2 and status='failed' and error_code='other_student' and created_at <= $3`, [b.id, p.id, p.created_at]))) throw new PageProblem('other_student', `The answers here differ from the copy of ${s.named ? s.learner_name : 'the student'} scanned just before. It looks like the next student’s sheet. Choose whose it is.`);
-      if (!p.retake && shown.some((x) => x.old && x.old.batch !== b.id)) throw new PageProblem(s.status === 'finalized' ? 'already_final' : 'page_taken', s.status === 'finalized' ? `${s.learner_name} already has a checked copy of ${e.title}. Reopen it first if this one should replace it.` : `${s.learner_name} already has a copy of ${e.title} here. If this one is from another student, choose that student.`);
-      if (s.status === 'finalized') {
-        const lost = differ.find((x) => x.old!.verdict === 'wrong' && !x.was!.decided && canonical(x.read.text) === canonical(x.q.answer)); if (lost) throw new PageProblem('already_final', `Question ${lost.q.no} of ${s.learner_name} reads differently here and may be right. Reopen the copy to check it.`);
+      if (!p.retake && shown.some((x) => x.old && x.old.batch !== b.id)) throw new PageProblem(s.status === 'finalized' ? 'already_final' : 'page_taken', s.status === 'finalized' ? `${s.learner_name} already has a result for ${e.title}.` : `${s.learner_name} already has a copy of ${e.title} here.`, s.id);
+      if (s.status === 'finalized' && p.raw_response?.replace) await tx.q('delete from mathscan.results where sheet_id=$1', [s.id]);
+      else if (s.status === 'finalized') {
+        const lost = differ.find((x) => x.old!.verdict === 'wrong' && !x.was!.decided && canonical(x.read.text) === canonical(x.q.answer)); if (lost) throw new PageProblem('already_final', `Question ${lost.q.no} of ${s.learner_name} reads differently here and may be right.`, s.id);
         if (!fresh.length) { await tx.q(`update mathscan.scan_pages set status='replaced', sheet_id=$2, page_no=$3, batch=$4, error=null, error_code=null, processed_at=now() where id=$1`, [p.id, s.id, m.page, b.id]); return { id: s.id, named: s.named, name: s.learner_name, code: s.learner_code, status: 'finalized' }; } // one picture more than needed
-        if (e.cadence === CUP) throw new PageProblem('already_final', `${s.learner_name} already has a checked copy of ${e.title}. Reopen it first if this one should replace it.`);
+        if (e.cadence === CUP) throw new PageProblem('already_final', `${s.learner_name} already has a result for ${e.title}.`, s.id);
         await tx.q('delete from mathscan.results where sheet_id=$1', [s.id]); // a class paper that got more tables since: marked again with them
       }
       await tx.q(`update mathscan.scan_pages set status='done', sheet_id=$2, page_no=$3, batch=$4, error=null, error_code=null, processed_at=now() where id=$1`, [p.id, s.id, m.page, b.id]);

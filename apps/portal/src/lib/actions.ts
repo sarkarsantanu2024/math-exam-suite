@@ -69,6 +69,8 @@ export const newTeacherPin = async (id: string) => run((c) => core.newTeacherPin
 export const removeTeacher = async (id: string) => run((c) => core.removeTeacher(c, id));
 
 // ---- students ----
+export const savePhotos = async (ch: string, f: FormData) => run(async (c) => core.savePhotos(c, ch, await Promise.all(f.getAll('photo').filter((x): x is File => x instanceof File).map(async (x) => ({ roll: x.name, data: new Uint8Array(await x.arrayBuffer()) })))));
+export const removePhoto = async (student: string) => run((c) => core.removePhoto(c, student));
 export const changeMany = async (ch: string, d: unknown) => run((c) => core.changeMany(c, ch, d));
 export const saveStudent = async (ch: string, id: string | null, f: FormData) => run(async (c) => { const d = { ...obj(f), consent: f.get('consent') === 'on' }; if (id) { await core.updateStudent(c, id, d); return null; } return (await core.addStudent(c, ch, d)).roll; });
 export const setStatus = async (ids: string[], s: 'approved' | 'pending') => run((c) => core.setStatus(c, ids, s));

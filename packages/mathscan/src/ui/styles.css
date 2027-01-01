@@ -29,3 +29,4 @@
 .ms-each { display: grid; grid-template-columns: minmax(0, 1fr) 92px auto; gap: 10px; align-items: center; } .ms-fold > summary { cursor: pointer; padding: 14px 16px; min-height: 48px; font-weight: 600; } .ms-fold > summary .x-soft { font-weight: 400; } .ms-fold > div { padding: 0 16px 16px; }
 .ms-sums { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px 18px; } .ms-sums label { display: grid; grid-template-columns: 24px 1fr 52px; gap: 8px; align-items: center; } .ms-sums b { text-align: right; } .ms-sums .ask .x-in { border-color: var(--chart); background: color-mix(in srgb, var(--chart) 10%, transparent); } .ms-sums .bad .x-in { border-color: var(--pen); } .ms-setup { max-width: 640px; } .ms-crop.whole { max-height: none; }
 @media (max-width: 760px) { .ms-check .ms-crop.whole { width: 100%; } }
+.ms-cam .told .two { display: flex; gap: 8px; }

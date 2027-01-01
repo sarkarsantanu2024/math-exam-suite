@@ -28,7 +28,7 @@ export function databaseStorage(pool: pg.Pool): Storage {
 }
 
 /** A problem with the picture itself (retrying cannot help), as opposed to a service outage. */
-export class PageProblem extends Error { constructor(public code: string, message: string) { super(message); } }
+export class PageProblem extends Error { constructor(public code: string, message: string, /** the copy that is already there */ public sheet?: string) { super(message); } }
 
 export function httpOcr(url: string, token: string, timeoutMs = 60_000): OcrProvider {
   async function call(p: string, file: Uint8Array, fields: Record<string, string> = {}) {

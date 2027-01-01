@@ -10,7 +10,7 @@ import { world } from './helpers';
 import { ownPaper, part, right, startOcr, sums } from './ocr';
 
 // The examiner moves the phone over the sheets of one student from any side, takes one or many pictures, and presses Stop.
-let ocr: ChildProcess, w: Awaited<ReturnType<typeof world>>, ms: ReturnType<typeof createMathScan>; const PORT = 8192, base = 'http://portal.test/api/mathscan', id = () => crypto.randomUUID(), day = '2026-12-20';
+let ocr: ChildProcess, w: Awaited<ReturnType<typeof world>>, ms: ReturnType<typeof createMathScan>; const PORT = 8191, base = 'http://portal.test/api/mathscan', id = () => crypto.randomUUID(), day = '2026-12-20';
 const call = async (method: string, p: string, body?: unknown) => { const form = body instanceof FormData, r = await ms.handle(new Request(`${base}/${p}`, { method, body: form ? body : body ? JSON.stringify(body) : undefined })); return { status: r.status, json: await r.json().catch(() => null) as any }; };
 const ok = async (method: string, p: string, body?: unknown) => { const r = await call(method, p, body); if (r.status !== 200) throw new Error(`${method} ${p}: ${r.status} ${JSON.stringify(r.json)}`); return r.json; };
 const settled = async () => { for (let i = 0; i < 400; i++) { const s = await ok('GET', 'scans'); if (!s.counts.working) return s.items as any[]; await new Promise((r) => setTimeout(r, 200)); } throw new Error('queue stuck'); };

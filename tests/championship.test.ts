@@ -1,4 +1,4 @@
-import { addStudent, addTeacher, bringStudents, changeMany, commitImport, createChampionship, db, enterMarks, examDay, getImport, gradeSets, hallFor, importCentres, importPupils, listChampionships, listPupils, listStudents, listTeachers, lookups, myPlace, myRank, newTeacherPin, oneCentre, previewImport, publish, removeHall, removePupil, removeTeacher, report, rollbackImport, saveGrades, saveHall, saveMyContact, savePupil, saveShiftDay, setLevelMax, setRankBy, setRankingRule, signIn, updateChampionship } from '@suite/core';
+import { addStudent, addTeacher, bringStudents, changeMany, removePhoto, savePhotos, studentPhoto, pool, commitImport, createChampionship, db, enterMarks, examDay, getImport, gradeSets, hallFor, importCentres, importPupils, listChampionships, listPupils, listStudents, listTeachers, lookups, myPlace, myRank, newTeacherPin, oneCentre, previewImport, publish, removeHall, removePupil, removeTeacher, report, rollbackImport, saveGrades, saveHall, saveMyContact, savePupil, saveShiftDay, setLevelMax, setRankBy, setRankingRule, signIn, updateChampionship } from '@suite/core';
 import { randomInt, randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { world } from './helpers';
@@ -85,5 +85,30 @@ describe("a centre's own class", () => {
   it('a centre makes logins for its own teachers only', async () => {
     const a = await w.member('centre_admin', { centre_id: w.c1 }), b = await w.member('centre_admin', { centre_id: w.c2 }), staff = await w.member('centre_staff', { centre_id: w.c1 }), u = `t${randomInt(1e7, 1e9)}`; await addTeacher(a, { name: 'New Teacher', username: u, pin: '5719' }); await signIn(u, '5719', randomUUID(), new Headers()); const t = (await listTeachers(a)).find((x) => x.username === u)!; expect((await listTeachers(b)).map((x) => x.username)).not.toContain(u);
     await expect(newTeacherPin(b, t.id)).rejects.toThrow('not found'); await expect((async () => addTeacher(staff, { name: 'Nope', username: `${u}x`, pin: '5719' }))()).rejects.toThrow('permission'); const own = (await db(w.owner, (tx) => tx.memberships.findFirst({ where: { user_id: a.userId } })))!; await expect(removeTeacher(a, own.id)).rejects.toThrow('not found'); const { pin } = await newTeacherPin(a, t.id); await signIn(u, pin, randomUUID(), new Headers()); await removeTeacher(a, t.id); await expect(removeTeacher(a, t.id)).rejects.toThrow('not found');
+  });
+});
+
+describe('student phone and photo', () => {
+  let w: W; beforeAll(async () => { w = await world('Phones'); });
+  const up = async (s: string) => { const id = await previewImport(w.owner, w.h, 'students', 's.csv', csv(s)); return { id, b: await getImport(w.owner, id) }; }, phones = async () => Object.fromEntries(Object.entries(await board(w)).map(([k, r]) => [k, r.guardian_phone]));
+  it('reads the phone from the list, fills only empty ones, and can be undone', async () => {
+    await kid(w, 'P-1', 'L - 4'); await kid(w, 'P-2', 'L - 4', { guardian_phone: '9811111111' }); await kid(w, 'P-3', 'L - 4');
+    const f = 'Roll No,Student Name,Student Phone No.,Centre Code,Level,Shift\nP-1,Kid P-1,+91 98000 00001,036,L-4,1\nP-2,Kid P-2,9800000002,036,L-4,1\nP-3,Kid P-3,123,036,L-4,1\nP-4,Kid P-4,09800000004,036,L-4,1\nP-5,Kid P-5,55,036,L-4,1\n,Kid P-1,9800000009,036,L-4,1\n', { id, b } = await up(f);
+    expect([b.total_rows, b.dups, b.problems, b.fills]).toEqual([6, 3, 1, 1]); expect(b.bad[0]!.errors.join()).toContain('55 is not a 10 digit'); expect(b.dup.map((r) => (r.errors as string[])[0])).toEqual(['Already added. The phone here is 9811111111 and was not changed', 'Already added. 123 is not a 10 digit mobile number', 'Already added']);
+    expect(await commitImport(w.owner, id)).toBe(2); expect(await phones()).toEqual({ 'P-1': '9800000001', 'P-2': '9811111111', 'P-3': null, 'P-4': '9800000004' }); expect((await up(f)).b).toMatchObject({ fills: 0, dups: 5, problems: 1 });
+    expect(await rollbackImport(w.owner, id)).toEqual({ done: 2, kept: 0 }); expect(await phones()).toEqual({ 'P-1': null, 'P-2': '9811111111', 'P-3': null });
+  });
+  it('saves a file that only brings phones, and keeps a number changed later when undone', async () => {
+    const { id } = await up('Name,Mobile,Centre,Level,Shift\nKid P-3,9800000033,036,L-4,1\n'); expect(await commitImport(w.owner, id)).toBe(1); const b = await board(w); expect(b['P-3']!.guardian_phone).toBe('9800000033');
+    await changeMany(w.owner, w.h, { rows: [{ id: b['P-3']!.id, phone: '98000 00034' }, { id: b['P-2']!.id, phone: '' }] }); expect(await phones()).toMatchObject({ 'P-3': '9800000034', 'P-2': null }); expect(await rollbackImport(w.owner, id)).toEqual({ done: 0, kept: 1 }); expect((await phones())['P-3']).toBe('9800000034');
+    await expect(changeMany(w.owner, w.h, { rows: [{ id: b['P-2']!.id, phone: '9800000022' }, { id: b['P-3']!.id, phone: '12' }] })).rejects.toThrow('Nothing was saved'); expect((await phones())['P-2']).toBeNull();
+  });
+  it('keeps photos inside the organisation and inside the centre', async () => {
+    const jpg = (n = 0, wide = 300) => { const b = new Uint8Array(200); b.set([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 1, 144, wide >> 8, wide & 255, 1, 1, 0x11, 0, n]); b.set([0xff, 0xd9], 198); return b; }, o = await world('Other'), one = (await board(w))['P-1']!.student_id;
+    expect(await savePhotos(w.owner, w.h, [{ roll: 'p1', data: jpg() }, { roll: 'P-9', data: jpg() }])).toEqual({ saved: 1, unknown: ['P-9'] }); const v = (await board(w))['P-1']!.photo; expect(v).toHaveLength(12); await savePhotos(w.owner, w.h, [{ roll: 'P-1', data: jpg(1) }]); expect((await board(w))['P-1']!.photo).not.toBe(v); expect(new Uint8Array((await studentPhoto(w.owner, one))!)).toEqual(jpg(1));
+    for (const bad of [new Uint8Array(200), jpg(0, 5000), new Uint8Array(160_000)]) await expect(savePhotos(w.owner, w.h, [{ roll: 'P-1', data: bad }])).rejects.toThrow('could not be used');
+    const mine = await w.member('centre_admin', { centre_id: w.c1 }), far = await w.member('centre_admin', { centre_id: w.c2 }); expect(await studentPhoto(mine, one)).not.toBeNull(); expect(await studentPhoto(far, one)).toBeNull(); expect(await studentPhoto(o.owner, one)).toBeNull(); expect((await pool.query('select * from student_photos')).rowCount).toBe(0);
+    await expect((async () => savePhotos(mine, w.h, [{ roll: 'P-1', data: jpg() }]))()).rejects.toThrow('permission'); await expect((async () => removePhoto(mine, one))()).rejects.toThrow('permission'); expect((await db(mine, (tx) => tx.student_photos.deleteMany())).count).toBe(0);
+    await removePhoto(w.owner, one); expect(await studentPhoto(w.owner, one)).toBeNull(); expect((await board(w))['P-1']!.photo).toBeNull();
   });
 });
