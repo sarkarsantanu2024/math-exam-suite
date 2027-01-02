@@ -10,6 +10,6 @@ if (!existsSync('.env')) {
 const dir = 'packages/mathscan/ocr-service', win = process.platform === 'win32';
 if (existsSync(dir) && !existsSync(`${dir}/.venv`)) {
   execSync(`${win ? 'python' : 'python3'} -m venv ${dir}/.venv`, { stdio: 'inherit' });
-  execSync(`${dir}/.venv/${win ? 'Scripts' : 'bin'}/python -m pip install -r ${dir}/requirements.txt`.replaceAll('/', win ? '\\' : '/'), { stdio: 'inherit' });
+  execSync(`${dir}/.venv/${win ? 'Scripts' : 'bin'}/python -m pip install -r ${dir}/tests/requirements.txt`.replaceAll('/', win ? '\\' : '/'), { stdio: 'inherit' });
 }
 execSync('pnpm --filter @suite/core generate', { stdio: 'inherit' });

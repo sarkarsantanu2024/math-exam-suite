@@ -1,5 +1,6 @@
 """Test helper: draws a printed paper without codes, in the style centres use, and photographs it.
 stdin: {"out": file.jpg, "title": "KIDS-9", "tables": [{"sums": [[4, 3, -2], ...], "written": ["5", "", ...]}], "seed": 1, "turn": 0, "bend": true}
+Or the page with the student's details: {"out": file.jpg, "cover": {"title": "...", "level": "BASIC", "full": 130, "name": "...", "centre": "...", "roll": "C-220"}}. "font" is a handwriting font file, when Pillow is installed.
 Handwriting comes from the MNIST test split, never from real pupils."""
 import json
 import sys
@@ -13,11 +14,45 @@ rng = np.random.default_rng(job.get("seed", 1))
 bank = np.load(Path(__file__).parent / "digits.npz")
 by = {d: np.where(bank["y"] == d)[0] for d in range(10)}
 W, H, X0, X1 = 2600, 1840, 230, 2370
+cover = job.get("cover")
+if cover:
+    W, H = 1840, 2600
 img = np.full((H, W, 3), 250, np.uint8)
 FONT = cv2.FONT_HERSHEY_SIMPLEX
-cv2.rectangle(img, (190, 60), (2410, H - 60), (60, 60, 60), 3)
-cv2.putText(img, job["title"], (1150, 130), FONT, 1.7, (20, 20, 20), 5, cv2.LINE_AA)
-cv2.putText(img, "Name :- ____________________    Centre name :- ____________________", (230, 210), FONT, 1.1, (20, 20, 20), 3, cv2.LINE_AA)
+cv2.rectangle(img, (190 if not cover else 90, 60), (2410 if not cover else W - 90, H - 60), (60, 60, 60), 3)
+if not cover:
+    cv2.putText(img, job["title"], (1150, 130), FONT, 1.7, (20, 20, 20), 5, cv2.LINE_AA)
+    cv2.putText(img, "Name :- ____________________    Centre name :- ____________________", (230, 210), FONT, 1.1, (20, 20, 20), 3, cv2.LINE_AA)
+
+
+def details():
+    """Title, level and full marks are printed; name, centre and roll number are written by hand on dotted lines."""
+    mid = lambda text, y, size, thick: cv2.putText(img, text, (int((W - cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, size, thick)[0][0]) / 2), y), cv2.FONT_HERSHEY_DUPLEX, size, (20, 20, 20), thick, cv2.LINE_AA)
+    mid(cover["title"], 260, 1.5 if len(cover["title"]) < 48 else 1.2, 3)
+    mid(cover["level"], 560, 4, 9)
+    mid(f"Full Marks : {cover['full']}", 760, 2, 4)
+    for i, (label, text) in enumerate((("NAME OF THE CANDIDATE :", cover["name"]), ("CENTRE NAME :", cover["centre"]), ("ROLL NO. :", cover["roll"]))):
+        y = 1250 + i * 260
+        cv2.putText(img, label, (150, y), cv2.FONT_HERSHEY_DUPLEX, 1.25, (20, 20, 20), 3, cv2.LINE_AA)
+        x = 150 + cv2.getTextSize(label, cv2.FONT_HERSHEY_DUPLEX, 1.25, 3)[0][0] + 30
+        for dot in range(x, W - 150, 14):
+            cv2.circle(img, (dot, y + 12), 2, (90, 90, 90), -1)
+        if job.get("font"):
+            from PIL import Image, ImageDraw, ImageFont
+
+            size = 88
+            while ImageFont.truetype(job["font"], size).getlength(text) > W - 170 - x:
+                size -= 4
+            pic = Image.fromarray(img)
+            ImageDraw.Draw(pic).text((x + 12, y + 8), text, fill=(110, 50, 30), font=ImageFont.truetype(job["font"], size), anchor="ls")
+            img[:] = np.asarray(pic)
+        elif text:
+            k = min(2.0, (W - 190 - x) / cv2.getTextSize(text, cv2.FONT_ITALIC, 1, 4)[0][0])
+            cv2.putText(img, text, (x + 15, y), cv2.FONT_ITALIC, k, (110, 50, 30), 4, cv2.LINE_AA)
+
+
+if cover:
+    details()
 
 
 def number(text, right, base, size=1.05, color=(25, 25, 25)):
@@ -26,7 +61,7 @@ def number(text, right, base, size=1.05, color=(25, 25, 25)):
 
 
 y = 290
-for t in job["tables"]:
+for t in job.get("tables", []):
     n, rows = len(t["sums"]), max(len(s) for s in t["sums"])
     step = (X1 - X0) / n
     cv2.rectangle(img, (X0, y), (X1, y + 40), (45, 45, 45), -1)

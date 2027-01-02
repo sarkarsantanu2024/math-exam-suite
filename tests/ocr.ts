@@ -23,6 +23,8 @@ export const part = (jpg: Uint8Array, box: [number, number, number, number]) => 
 export type OwnPaper = { title: string; tables: { sums: number[][]; written: string[] }[]; seed?: number; turn?: number; bend?: boolean };
 /** A printed paper without codes, photographed. */
 export function ownPaper(p: OwnPaper): Uint8Array { const out = `${mkdtempSync(path.join(tmpdir(), 'own-'))}/p.jpg`; execFileSync(py, [`${dir}/tests/own_paper.py`], { input: JSON.stringify({ ...p, out }) }); return new Uint8Array(readFileSync(out)); }
+/** The page with the student's details, photographed. */
+export function coverPage(cover: { level: string; full: number; name: string; centre: string; roll: string; title?: string }, seed = 1, turn = 0): Uint8Array { const out = `${mkdtempSync(path.join(tmpdir(), 'cover-'))}/p.jpg`; execFileSync(py, [`${dir}/tests/own_paper.py`], { input: JSON.stringify({ cover: { title: 'NATIONAL ABACUS COMPETITION', ...cover }, seed, turn, out }) }); return new Uint8Array(readFileSync(out)); }
 /** Column sums with answers from 0 to 99, always the same for one seed. */
 export function sums(seed: number, count: number, rows: number): number[][] { let s = seed * 7919 + 13; const r = (n: number) => ((s = (s * 1103515245 + 12345) % 2147483648) >> 8) % n, out: number[][] = []; while (out.length < count) { const l = [r(60) + 1, ...Array.from({ length: rows - 1 }, () => (r(25) + 1) * (r(2) ? 1 : -1))], t = l.reduce((a, b) => a + b, 0); if (t >= 0 && t < 100) out.push(l); } return out; }
 export const right = (t: number[][]) => t.map((l) => String(l.reduce((a, b) => a + b, 0)));

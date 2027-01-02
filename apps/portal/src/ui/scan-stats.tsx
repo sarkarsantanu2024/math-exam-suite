@@ -1,0 +1,6 @@
+'use client';
+import { AlertTriangle, CalendarCheck, FileCheck2, Images, ScanSearch } from 'lucide-react'; import { useEffect, useState } from 'react'; import { Stats } from './stat';
+export type ScanNumbers = { copies: number; pages: number; today: number; done: number; to_check: number; failed: number; examiners: { id: string; name: string; copies: number; pages: number; last: string }[] };
+/** Numbers of the scanning module, when it is installed. */
+export function useScanStats(on = true) { const [d, set] = useState<ScanNumbers | null>(null); useEffect(() => { if (!on) return; let gone = false; void fetch('/api/mathscan/stats').then(async (r) => { if (r.ok && !gone) set(await r.json()); }, () => {}); return () => { gone = true; }; }, [on]); return d; }
+export function ScanStats() { const d = useScanStats(), n = (v?: number) => (v === undefined ? '…' : v.toLocaleString('en-IN')); return <section className="x-stack tight"><h2 className="x-h2">Scanning</h2><Stats small items={[{ icon: FileCheck2, label: 'Copies scanned', value: n(d?.copies) }, { icon: CalendarCheck, label: 'Scanned today', value: n(d?.today) }, { icon: Images, label: 'Pages scanned', value: n(d?.pages) }, { icon: ScanSearch, label: 'Answers to check', value: n(d?.to_check) }, { icon: AlertTriangle, label: 'Pages not read', value: n(d?.failed) }]} /></section>; }

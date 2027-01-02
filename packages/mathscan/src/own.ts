@@ -13,8 +13,10 @@ function lay(t: PaperTable, o: OwnTable): { from: number; hits: number; part: nu
   for (let from = n === m && !t.cut ? 0 : 3 - n; from <= (n === m && !t.cut ? 0 : m - 3); from++) { let hits = 0, of = 0; t.questions.forEach((q, i) => { const l = o.lines[from + i]; if (!l) return; of++; if (same(q.lines, l)) hits++; }); if (hits >= Math.min(3, m) && (!best || hits > best.hits)) best = { from, hits, part: hits / Math.max(of, t.cut ? 0 : Math.min(n, m)) }; }
   return best && best.part >= (n === m && !t.cut ? 0.6 : 0.75) ? best : null;
 }
-/** The same printed table on two pictures. */
-export const twin = (a: PaperTable, b: PaperTable) => a.questions.length === b.questions.length && a.questions.filter((q, i) => same(q.lines, b.questions[i]!.lines)).length >= 0.6 * a.questions.length;
+/** The student came to the same sum as the printed numbers: they were read right. */
+export const agrees = (q: PaperAnswer) => q.lines.length > 1 && q.confidence >= 0.95 && !q.flags.length && canonical(q.text) === sumOf(q.lines);
+/** Good enough to take as a new paper: most of its printed sums were read clearly. */
+export const legible = (t: PaperTable) => t.questions.length >= 3 && t.questions.filter((q) => q.lines.length > 1 && q.sure >= 0.9).length >= t.questions.length / 2;
 const like = (t: PaperTable, o: OwnTable) => t.questions.filter((q) => o.lines.some((l) => same(l, q.lines))).length / t.questions.length;
 
 export type Match = { exam: string; /** the page most of it is from */ page: number; answers: { no: number; page: number; read: PaperAnswer }[]; /** whole tables on the picture that this paper does not have */ extra: number[] };
@@ -27,7 +29,7 @@ export function matchPaper(tables: PaperTable[], papers: { id: string; layout: O
     tables.forEach((t, i) => {
       let top: { from: number; hits: number; page: number; o: OwnTable } | null = null, near = 0;
       p.layout.own.forEach((g, page) => g.tables.forEach((o) => { near = Math.max(near, like(t, o)); const x = lay(t, o); if (x && (!top || x.hits > top.hits)) top = { ...x, page, o }; }));
-      if (!top) { if (!t.cut && near < 0.25 && t.questions.length >= 3 && t.questions.filter((q) => q.lines.length > 1 && q.sure >= 0.9).length >= t.questions.length / 2) extra.push(i); return; }
+      if (!top) { if (!t.cut && near < 0.25 && legible(t)) extra.push(i); return; }
       const { o, from, page, hits: h } = top as { from: number; hits: number; page: number; o: OwnTable }; hits += h; per.set(page, (per.get(page) ?? 0) + h);
       t.questions.forEach((read, j) => { const no = o.nos[from + j]; if (no !== undefined && (got.get(no)?.read.confidence ?? -1) < read.confidence) got.set(no, { no, page, read }); });
     });

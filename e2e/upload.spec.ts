@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'; import { signIn } from './helpers';
+import { expect, test } from './test'; import { signIn } from './helpers';
 test('upload a list of centres: see problems first, then save', async ({ page }) => {
   const phone = test.info().project.name === 'phone', id = String(Date.now() % 1e7), shot = (n: string) => page.screenshot({ path: `.data/shots/up-${phone ? 'p' : 'd'}-${n}.png` }); await signIn(page); await page.goto('/centres'); await page.getByRole('button', { name: 'Upload list' }).click(); const d = page.locator('.x-sheet');
   const tpl = await page.request.get('/api/template/centres'); expect(tpl.ok()).toBe(true); expect((await tpl.body()).subarray(0, 2).toString()).toBe('PK');

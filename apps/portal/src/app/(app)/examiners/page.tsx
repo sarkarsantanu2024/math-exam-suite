@@ -1,0 +1,5 @@
+import { listLogins, lookups } from '@suite/core'; import { pageNo, type SP } from '@/lib/filters'; import { moduleOn } from '@/lib/modules'; import { page } from '@/lib/session'; import { Examiners } from './view';
+export const metadata = { title: 'Examiners' };
+const SIZE = 25;
+export default async function Page({ searchParams }: SP) { const { ctx } = await page('users.manage'), sp = await searchParams, q = typeof sp.q === 'string' ? sp.q.trim().toLowerCase() : '', seen = sp.seen, all = (await listLogins(ctx)).filter((l) => l.role === 'examiner').sort((a, b) => (a.username ?? '').localeCompare(b.username ?? '', 'en', { numeric: true })), rows = all.filter((l) => `${l.name} ${l.username}`.toLowerCase().includes(q) && (seen === 'yes' ? l.last_seen : seen === 'no' ? !l.last_seen : true)), at = Math.min(pageNo(sp), Math.max(1, Math.ceil(rows.length / SIZE)));
+  return <Examiners rows={rows.slice((at - 1) * SIZE, at * SIZE)} all={all} total={rows.length} page={at} size={SIZE} look={await lookups(ctx, null)} scans={moduleOn('mathscan')} />; }

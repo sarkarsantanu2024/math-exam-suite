@@ -1,4 +1,4 @@
-// Demo data for trying the product. All names are made up. Refuses to run twice.   pnpm seed
+// Data for the browser tests, in their own database. All names are made up. For a demo to show people use: pnpm demo.   pnpm e2e:db
 import { writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { config } from 'dotenv';
@@ -12,7 +12,7 @@ await core.signUp({ name: 'Demo Organiser', company: 'Sunrise Abacus Academy', p
 const { rows: [u] } = await pool.query('select id, name from "user" where phone = $1', [PHONE]), me = (await core.contextsFor(u))[0]!;
 const ch = await core.createChampionship(me, { name: 'State Abacus and Vedic Maths Championship', year: 2026, event_date: '2026-12-20', venue: 'Town Hall, Kolkata' });
 let look = await core.lookups(me, ch.id); const lv = (c: string) => look.levels.find((l) => l.code === c)!, zone = (n: string) => look.zones.find((z) => z.name === n)!.id;
-await core.saveShift(me, look.shifts[0]!.id, { name: 'Shift 1', timing: '10:00 to 11:00, report by 9:30' }); await core.saveShift(me, look.shifts[1]!.id, { name: 'Shift 2', timing: '12:00 to 1:00, report by 11:30' });
+for (const [i, t] of [['10:00', '11:00', '09:30'], ['12:00', '13:00', '11:30']].entries()) await core.saveShiftDay(me, ch.id, look.shifts[i]!.id, { name: `Shift ${i + 1}`, held_on: '2026-12-20', starts_at: t[0], ends_at: t[1], report_at: t[2] });
 for (const c of ['L - 4', 'L - 5', 'L - 6', 'L - 7']) await core.setLevelMax(me, lv(c).id, 130); await core.setLevelMax(me, lv('L - 1').id, 40);
 const PLACES: [string, string][] = [['Kolkata', 'Behala'], ['Kolkata', 'Gariahat'], ['Kolkata', 'Shyambazar'], ['Howrah', 'Shibpur'], ['Howrah', 'Bally'], ['Hooghly', 'Serampore'], ['Hooghly', 'Chandannagar'], ['North 24 Parganas', 'Barasat'], ['North 24 Parganas', 'Dum Dum'], ['South 24 Parganas', 'Baruipur'], ['Nadia', 'Krishnanagar'], ['East Bardhaman', 'Kalna'], ['West Bardhaman', 'Durgapur'], ['West Bardhaman', 'Asansol'], ['Murshidabad', 'Berhampore'], ['Birbhum', 'Bolpur'], ['North Bengal', 'Siliguri'], ['Odisha', 'Bhubaneswar']];
 for (const [i, [z, p]] of PLACES.entries()) await core.saveCentre(me, null, { code: String(i * 3 + 12).padStart(3, '0'), name: `${p} Centre`, kind: i % 6 === 5 ? 'school' : 'centre', zone_id: zone(z), shift_id: look.shifts[i % 2]!.id, contact_person: `${pick(FIRST)} ${pick(LAST)}`, phone: '', email: '', address: p, status: 'active' });

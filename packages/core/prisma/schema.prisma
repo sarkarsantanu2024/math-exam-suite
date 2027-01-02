@@ -88,6 +88,7 @@ model organisations {
   state         String?
   status        String   @default("active") // active | suspended
   show_demo     Boolean  @default(false)
+  demo          Boolean @default(false)
   created_at    DateTime @default(now()) @db.Timestamptz
   updated_at    DateTime @default(now()) @updatedAt @db.Timestamptz
 }
@@ -208,7 +209,7 @@ model shifts {
   org_id        String          @db.Uuid
   name          String
   sort_order    Int             @default(0)
-  timing        String? // shown on admit cards, e.g. "Sunday 11 Jan, 10:00 to 11:00"
+  timing        String? // for example "Sunday 11 Jan, 10:00 to 11:00"
   created_at    DateTime        @default(now()) @db.Timestamptz
   updated_at    DateTime        @default(now()) @updatedAt @db.Timestamptz
   grade_bands   grade_bands[]

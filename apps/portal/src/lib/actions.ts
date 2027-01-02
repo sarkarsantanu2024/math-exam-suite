@@ -50,11 +50,14 @@ export const saveShift = async (ch: string | null, id: string | null, f: FormDat
 export const saveHall = async (ch: string, id: string | null, d: unknown) => run((c) => core.saveHall(c, ch, id, d));
 export const removeHall = async (id: string) => run((c) => core.removeHall(c, id));
 export const removeShift = async (id: string) => run((c) => core.removeShift(c, id));
+export const deleteCentre = async (id: string) => run((c) => core.deleteCentre(c, id));
 export const saveCentre = async (id: string | null, f: FormData) => run((c) => core.saveCentre(c, id, obj(f)));
 
 // ---- logins ----
 export const createLogin = async (f: FormData) => run((c) => core.createLogin(c, obj(f)));
 export const createCentreLogins = async (o: { prefix: string; pins: 'keep' | 'missing' | 'all' }) => run((c) => core.createCentreLogins(c, o));
+export const createExaminers = async (count: number) => run((c) => core.createExaminers(c, { count }));
+export const saveExaminer = async (id: string, f: FormData) => run(async (c) => { await core.renameLogin(c, id, f.get('name')); await core.updateLogin(c, id, { role: 'examiner', shift_ids: f.getAll('shift_ids').filter(Boolean) }); });
 export const updateLogin = async (id: string, f: FormData) => run((c) => core.updateLogin(c, id, obj(f)));
 export const resetPin = async (id: string) => run((c) => core.resetPin(c, id));
 export const removeLogin = async (id: string) => run((c) => core.removeLogin(c, id));

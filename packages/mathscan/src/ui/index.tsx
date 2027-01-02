@@ -1,12 +1,13 @@
 'use client';
 import './styles.css';
+import { ArrowLeft } from 'lucide-react';
 import { useMemo } from 'react';
 import type { Permission } from '../types';
-import { AppCtx, useApp, useGet, type App } from './api';
+import { AppCtx, useApp, type App } from './api';
+import { Entry } from './entry';
 import { Exam, Exams } from './exams';
-import { PaperSetup } from './paper';
 import { Reports } from './reports';
-import { Review, SheetView } from './review';
+import { Review } from './review';
 import { Scan } from './scan';
 
 /** All MathScan screens. The host gives the address of the API and of these screens, the part of the address after `base`, and a way to change it. */
@@ -14,9 +15,9 @@ export function MathScanApp({ api, base, path, go, camera = false, permissions }
   const key = path.join('/'), app = useMemo<App>(() => ({ api, base, path, camera, go: (to) => { go(`${base}${to ? `/${to}` : ''}`); scrollTo(0, 0); }, may: (p) => permissions.includes(p) }), [api, base, key, go, camera, permissions]); // eslint-disable-line
   return <AppCtx.Provider value={app}><Screens /></AppCtx.Provider>;
 }
+/** The scan report is the first page. Checking, one student, papers and reports open from it or from the host's own menu. */
 function Screens() {
-  const app = useApp(), [a = '', id] = app.path, o = useGet('overview', 20000), tabs = [['scan', 'Scan', 'scan'], ['review', 'Check', 'review'], ['', app.may('manage') || !app.may('scan') ? 'Exams' : 'Papers', 'view'], ['reports', 'Reports', 'view']] as const, uuid = !!id && /^[0-9a-f-]{36}$/.test(id);
-  return <><div className="x-seg ms-tabs no-print" style={{ marginBottom: 20 }} role="navigation" aria-label="MathScan">{tabs.filter((t) => app.may(t[2])).map(([p, label]) => <a key={p} href={`${app.base}${p && `/${p}`}`} aria-current={p === (a === 'exams' ? '' : a === 'sheets' || a === 'papers' ? 'scan' : a)} onClick={(e) => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); app.go(p); }}>{label}{p === 'review' && o.data?.to_check > 0 ? ` ${o.data.to_check}` : ''}</a>)}</div>
-    {a === 'exams' && uuid ? <Exam key={id} id={id} /> : a === 'papers' && uuid ? <PaperSetup key={id} scan={id} /> : a === 'sheets' && uuid ? <SheetView key={id} id={id} /> : a === 'scan' ? <Scan /> : a === 'review' ? <Review /> : a === 'reports' ? <Reports /> : <Exams />}</>;
+  const app = useApp(), [a = '', id] = app.path, uuid = !!id && /^[0-9a-f-]{36}$/.test(id) ? id : null;
+  if (a === 'scan' || a === 'sheets') return uuid ? <Entry key={uuid} id={uuid} /> : <Scan />; if (a === 'exams' && uuid) return <Exam key={uuid} id={uuid} />;
+  return <>{app.may('scan') && <button className="x-link x-row no-print" style={{ gap: 5, marginBottom: 10 }} onClick={() => app.go('scan')}><ArrowLeft size={16} />Scan report</button>}{a === 'review' ? <Review key={uuid} sheet={uuid} /> : a === 'reports' ? <Reports /> : <Exams />}</>;
 }
-

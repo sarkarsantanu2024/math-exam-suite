@@ -1,6 +1,7 @@
-import { tablesXlsx } from '@nexvora/print';
+import { tableCsv, tablesXlsx } from '@nexvora/print';
 import { z } from 'zod';
 import { AppError, audit, db, need, type Ctx } from './db';
+import { addsDemo } from './demo';
 import { readRows, shiftKey, type ImportCol } from './imports';
 import { Phone } from './people';
 import { CENTRE_KINDS, levelKey } from './setup';
@@ -8,7 +9,11 @@ import { CENTRE_KINDS, levelKey } from './setup';
 const COLS: ImportCol[] = [
   { key: 'code', label: 'Centre Code', names: ['centrecode', 'centercode', 'code'], required: true, sample: '035' }, { key: 'name', label: 'Centre Name', names: ['centrename', 'centername', 'name', 'centre', 'center'], required: true, sample: 'MMA Kandi' }, { key: 'zone', label: 'Zone', names: ['zone', 'zonename'], required: true, sample: 'Murshidabad' },
   { key: 'shift', label: 'Shift', names: ['shift', 'usualshift'], sample: '' }, { key: 'kind', label: 'Type', names: ['type', 'kind', 'centretype'], sample: '' }, { key: 'contact', label: 'Contact person', names: ['contactperson', 'contact', 'contactname'], sample: '' }, { key: 'phone', label: 'Phone', names: ['phone', 'mobile', 'phoneno', 'phonenumber', 'mobileno'], sample: '' }, { key: 'email', label: 'Email', names: ['email', 'emailid'], sample: '' }, { key: 'address', label: 'Address', names: ['address'], sample: '' }];
-export const centreTemplate = () => tablesXlsx([{ title: 'Centres', columns: COLS, rows: [Object.fromEntries(COLS.map((c) => [c.key, c.sample]))] }]);
+const SAMPLE = [['001', 'Salt Lake Centre', 'Kolkata', 'Shift 1', 'Centre', 'Mita Roy', '9800000001', 'saltlake@example.com', '12 Lake Road, Salt Lake'], ['002', 'Howrah Maidan Centre', 'Howrah', 'Shift 2', 'Centre', 'Arun Das', '9800000002', '', '5 Station Road, Howrah'], ['003', 'Chinsurah Public School', 'Hooghly', 'Shift 1', 'School', 'Rina Pal', '9800000003', '', '']].map((r) => Object.fromEntries(COLS.map((c, i) => [c.key, r[i]!])));
+const sheet = { title: 'Centres', columns: COLS, rows: SAMPLE };
+export const centreTemplate = () => tablesXlsx([sheet]);
+/** The same list as CSV. */
+export const centreSample = () => tableCsv(sheet);
 
 /** Checks a list of centres and, with `save`, stores the good rows. A centre that is already there only gets a new name or zone when `update` is set. */
 export async function importCentres(ctx: Ctx, filename: string, file: Uint8Array, opts: unknown = {}) { need(ctx, 'setup.manage');
@@ -29,7 +34,7 @@ export async function importCentres(ctx: Ctx, filename: string, file: Uint8Array
       add.push({ org_id: ctx.org.id, code, name: r.name, kind, zone_id: zone!.id, shift_id: shift, contact_person: r.contact!.slice(0, 80) || null, phone: r.phone!.slice(0, 20) || null, email: r.email || null, address: r.address!.slice(0, 300) || null }); });
     let updated = 0;
     if (o.save) { if (!add.length && !reach.length && !(o.update && change.length)) throw new AppError('There is nothing new to save in this file.');
-      if (add.length) await tx.centres.createMany({ data: add });
+      if (add.length) { const demo = await addsDemo(tx, ctx); await tx.centres.createMany({ data: add.map((c) => ({ ...c, demo })) }); }
       if (o.update) for (const c of change) { await tx.centres.update({ where: { id: c.id }, data: { name: c.name, zone_id: c.zone_id } }); updated++; }
       for (const { id, ...data } of reach) await tx.centres.update({ where: { id }, data });
       await audit(tx, ctx, 'import.centres', 'centre', null, { file: filename.slice(0, 120), added: add.length, updated }); }

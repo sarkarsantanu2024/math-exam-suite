@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'; import { signIn } from './helpers';
+import { expect, test } from './test'; import { signIn } from './helpers';
 test('the PIN is filled in, can be shown, and follows a change', async ({ page, browser }, info) => {
   const user = `pin${Date.now()}${info.project.name[0]}`; await page.goto('/signup'); await page.getByRole('button', { name: 'Single centre' }).click(); await page.getByLabel('Centre name').fill('Pin Test Centre'); await page.getByLabel('Username').fill(user);
   const pin = page.locator('input[name=pin]'); await pin.fill('4826'); await page.locator('input[name=confirm]').fill('4826'); await expect(pin).toHaveAttribute('type', 'password'); await page.locator('label', { has: pin }).getByRole('button', { name: 'Show' }).click(); await expect(pin).toHaveAttribute('type', 'text');

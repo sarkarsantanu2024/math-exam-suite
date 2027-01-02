@@ -6,7 +6,7 @@ export const AppCtx = createContext<App>(null as never);
 export const useApp = () => useContext(AppCtx);
 export async function call<T = any>(url: string, method = 'GET', body?: unknown): Promise<T> {
   const form = body instanceof FormData, r = await fetch(url, { method, headers: body && !form ? { 'content-type': 'application/json' } : undefined, body: form ? body : body ? JSON.stringify(body) : undefined });
-  const d = await r.json().catch(() => null); if (!r.ok) throw Object.assign(new Error(d?.error?.message ?? (r.status === 413 ? 'This file is too large for the server. Split the PDF, or send photos.' : 'Something went wrong. Please try again.')), { status: r.status, code: d?.error?.code }); return d as T;
+  const d = await r.json().catch(() => null); if (!r.ok) throw Object.assign(new Error(d?.error?.message ?? (r.status === 413 ? 'This picture is too large. Take it again.' : 'Something went wrong. Please try again.')), { status: r.status, code: d?.error?.code }); return d as T;
 }
 /** Loads a resource, keeps the last data while reloading, and ignores answers that arrive late. */
 export function useGet<T = any>(path: string | null, every = 0) {

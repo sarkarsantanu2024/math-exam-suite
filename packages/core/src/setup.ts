@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { AppError, audit, db, dbUser, need, type Ctx, type Org, type Tx } from './db';
+import { AppError, audit, db, dbUser, need, pool, Prisma, type Ctx, type Org, type Tx } from './db';
+import { addsDemo } from './demo';
 import { fitBands } from './grades';
 import type { Role } from './permissions';
 
@@ -109,13 +110,30 @@ export const removeShift = (ctx: Ctx, id: string) => { need(ctx, 'setup.manage')
 // ---- centres ----
 export const CENTRE_KINDS = { centre: 'Centre', school: 'School', academy: 'Academy', franchise: 'Franchise' } as const;
 const CentreIn = z.object({ code: z.string().trim().min(1).max(12), name: z.string().trim().min(2).max(100), kind: z.enum(Object.keys(CENTRE_KINDS) as [keyof typeof CENTRE_KINDS]).default('centre'), zone_id: z.uuid('Choose a zone'), shift_id: z.union([z.uuid(), z.literal('')]).optional().transform((v) => v || null), contact_person: z.string().trim().max(80).optional().transform((v) => v || null), phone: z.string().trim().max(20).optional().transform((v) => v || null), email: z.union([z.email(), z.literal('')]).optional().transform((v) => v || null), address: z.string().trim().max(300).optional().transform((v) => v || null), status: z.enum(['active', 'inactive', 'pending']).default('active') });
-export const listCentres = (ctx: Ctx, f: { q?: string; zone?: string; shift?: string; status?: string; championship?: string | null }) => { need(ctx, 'centres.view');
-  return db(ctx, (tx) => tx.$queryRaw<any[]>`select c.id, c.code, c.name, c.kind, c.zone_id, c.shift_id, c.contact_person, c.phone, c.email, c.address, c.status, z.name as zone, s.name as shift,
-      (select count(*)::int from registrations g where g.centre_id = c.id and g.deleted_at is null and g.championship_id = ${f.championship ?? null}::uuid) as students
+export type CentreFilter = { q?: string; zone?: string; shift?: string; status?: string; kind?: string; /** students in this championship */ has?: 'yes' | 'no'; phone?: 'yes' | 'no'; championship?: string | null };
+const enrolled = (f: CentreFilter) => Prisma.sql`(select count(*)::int from registrations g where g.centre_id = c.id and g.deleted_at is null and g.championship_id = ${f.championship ?? null}::uuid)`;
+const centreWhere = (f: CentreFilter) => Prisma.sql`(${f.q || null}::text is null or c.name ilike '%' || ${f.q || null} || '%' or c.code ilike ${f.q || null} || '%' or c.phone ilike '%' || ${f.q || null} || '%' or c.contact_person ilike '%' || ${f.q || null} || '%') and (${f.zone || null}::uuid is null or c.zone_id = ${f.zone || null}::uuid) and (${f.shift || null}::uuid is null or c.shift_id = ${f.shift || null}::uuid) and (${f.status || null}::text is null or c.status = ${f.status || null}) and (${f.kind || null}::text is null or c.kind = ${f.kind || null})
+  and (${f.phone || null}::text is null or (coalesce(c.phone, '') <> '') = (${f.phone || null}::text = 'yes')) and (${f.has || null}::text is null or (${enrolled(f)} > 0) = (${f.has || null}::text = 'yes'))`;
+export type CentreRow = { id: string; code: string; name: string; kind: string; zone_id: string; shift_id: string | null; contact_person: string | null; phone: string | null; email: string | null; address: string | null; status: string; zone: string; shift: string | null; students: number };
+const centreRows = (tx: Tx, f: CentreFilter, page = 1, size = 100000) => tx.$queryRaw<CentreRow[]>`select c.id, c.code, c.name, c.kind, c.zone_id, c.shift_id, c.contact_person, c.phone, c.email, c.address, c.status, z.name as zone, s.name as shift,
+      ${enrolled(f)} as students
     from centres c join zones z on z.id = c.zone_id left join shifts s on s.id = c.shift_id
-    where (${f.q || null}::text is null or c.name ilike '%' || ${f.q || null} || '%' or c.code ilike ${f.q || null} || '%') and (${f.zone || null}::uuid is null or c.zone_id = ${f.zone || null}::uuid) and (${f.shift || null}::uuid is null or c.shift_id = ${f.shift || null}::uuid) and (${f.status || null}::text is null or c.status = ${f.status || null}) order by c.status = 'pending' desc, c.code`); };
+    where ${centreWhere(f)} order by c.status = 'pending' desc, c.code limit ${size} offset ${(page - 1) * size}`;
+export const listCentres = (ctx: Ctx, f: CentreFilter) => { need(ctx, 'centres.view'); return db(ctx, (tx) => centreRows(tx, f)); };
+/** One page of the list. A page behind the last one gives the last one. */
+export const centrePage = (ctx: Ctx, f: CentreFilter, pageIn: number, size = 25) => { need(ctx, 'centres.view'); return db(ctx, async (tx) => { const [{ total }] = await tx.$queryRaw<[{ total: number }]>`select count(*)::int as total from centres c where ${centreWhere(f)}`, page = Math.min(pageIn, Math.max(1, Math.ceil(total / size))); return { rows: await centreRows(tx, f, page, size), total, page, size }; }); };
+/** Takes a centre out for good, with its logins. A centre that still has students is kept, because their results would go with it: close it instead. */
+export const deleteCentre = async (ctx: Ctx, id: string) => { need(ctx, 'setup.manage'); const users = await db(ctx, async (tx) => { const c = await tx.centres.findUnique({ where: { id: z.uuid().parse(id) } }); if (!c) throw new AppError('Centre was not found.', 404); const what = `${c.code} ${c.name}`;
+    const [n] = await tx.$queryRaw<[{ entries: number; own: number }]>`select (select count(*)::int from registrations g where g.centre_id = ${id}::uuid and g.deleted_at is null) as entries, (select count(*)::int from students t where t.home_centre_id = ${id}::uuid and t.deleted_at is null and not student_registered(t.id)) as own`, left = Math.max(n.entries, n.own);
+    if (left) throw new AppError(`${what} has ${left} ${left === 1 ? 'student' : 'students'}. Deleting it would take their results away. Remove the students first, or close the centre: it can no longer sign in and everything stays.`);
+    const gone = { registration: { centre_id: id, deleted_at: { not: null } } }; await tx.certificates.deleteMany({ where: gone }); await tx.results.deleteMany({ where: gone }); await tx.registrations.deleteMany({ where: { centre_id: id, deleted_at: { not: null } } });
+    await tx.students.deleteMany({ where: { home_centre_id: id, registrations: { none: {} } } }); // only students removed earlier are left here
+    const ms = await tx.memberships.findMany({ where: { centre_id: id, org_id: ctx.org.id } }); await tx.centre_pins.deleteMany({ where: { user_id: { in: ms.map((m) => m.user_id) } } }); await tx.memberships.deleteMany({ where: { centre_id: id, org_id: ctx.org.id } });
+    for (const h of await tx.championships.findMany({ where: { centre_ids: { has: id } } })) { const rest = h.centre_ids.filter((x) => x !== id); if (!rest.length && !h.zone_ids.length) throw new AppError(`${h.name} is only for this centre. Change that championship first.`); await tx.championships.update({ where: { id: h.id }, data: { centre_ids: rest } }); }
+    await tx.centres.delete({ where: { id } }); await audit(tx, ctx, 'centre.deleted', 'centre', id, { code: c.code, name: c.name }); return ms.map((m) => m.user_id); });
+  if (users.length) await pool.query('delete from "user" u where u.id = any($1) and not coalesce(u.super_admin, false) and not exists (select 1 from memberships m where m.user_id = u.id)', [users]); };
 export const saveCentre = (ctx: Ctx, id: string | null, input: unknown) => { need(ctx, 'setup.manage'); const d = CentreIn.parse(input);
-  return db(ctx, async (tx) => { const c = id ? await tx.centres.update({ where: { id }, data: d }) : await tx.centres.create({ data: { ...d, org_id: ctx.org.id } }); await audit(tx, ctx, id ? 'centre.updated' : 'centre.added', 'centre', c.id, { code: d.code, name: d.name }); return c.id; }).catch(uniq(`Centre code ${d.code}`)); };
+  return db(ctx, async (tx) => { const c = id ? await tx.centres.update({ where: { id }, data: d }) : await tx.centres.create({ data: { ...d, org_id: ctx.org.id, demo: await addsDemo(tx, ctx) } }); await audit(tx, ctx, id ? 'centre.updated' : 'centre.added', 'centre', c.id, { code: d.code, name: d.name }); return c.id; }).catch(uniq(`Centre code ${d.code}`)); };
 
 export const auditLog = (ctx: Ctx) => { need(ctx, 'audit.view'); return db(ctx, (tx) => tx.audit_logs.findMany({ orderBy: { created_at: 'desc' }, take: 200 })); };
 export type { Org };

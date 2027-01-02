@@ -1,0 +1,4 @@
+-r ../requirements.txt
+# only for drawing test sheets from our own PDFs
+pypdfium2>=4.30
+pillow>=10

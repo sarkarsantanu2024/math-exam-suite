@@ -10,7 +10,7 @@ export type Pupil = { id: string; name: string; code: string | null; level: stri
 const text = (max: number) => z.string().trim().max(max).optional().transform((v) => v || null);
 const PupilIn = z.object({ name: z.string().trim().min(2, 'Enter the name').max(100), class_code: text(20), class_level: text(40), guardian_name: text(100), guardian_phone: text(20), centre_id: z.union([z.uuid(), z.literal('')]).optional() });
 /** The centre of the person, or the one they chose, or the only one there is. */
-async function home(tx: Tx, ctx: Ctx, want?: string) { if (isCentre(ctx.role)) return ctx.centreId!; const cs = await tx.centres.findMany({ where: { status: 'active', demo: false, ...(want ? { id: want } : {}) }, take: 2 }); if (cs.length !== 1) throw new AppError('Choose the centre.'); return cs[0]!.id; }
+async function home(tx: Tx, ctx: Ctx, want?: string) { if (isCentre(ctx.role)) return ctx.centreId!; const cs = await tx.centres.findMany({ where: { status: 'active', ...(want ? { id: want } : { demo: false }) }, take: 2 }); if (cs.length !== 1) throw new AppError('Choose the centre.'); return cs[0]!.id; }
 
 /** A company that is a single centre: it works on its own class, championships are extra. */
 export const oneCentre = (ctx: Ctx) => db(ctx, async (tx) => (await tx.centres.count({ where: { demo: false, status: { not: 'inactive' } } })) === 1);

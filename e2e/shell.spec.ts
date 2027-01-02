@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'; import { signIn } from './helpers';
+import { expect, test } from './test'; import { signIn } from './helpers';
 test('menu collapses on a desk and comes up as a drawer on a phone; the profile menu works', async ({ page }) => {
   await signIn(page); const rail = page.locator('.rail'), menu = page.getByRole('button', { name: 'Menu', exact: true });
   if (test.info().project.name === 'phone') {

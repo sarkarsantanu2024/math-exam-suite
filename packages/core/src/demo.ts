@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AppError, audit, db, need, type Ctx } from './db';
+import { AppError, audit, db, need, type Ctx, type Tx } from './db';
 import { recompute } from './marks';
 
 const NAMES = ['Aarav', 'Diya', 'Rohan', 'Ishita', 'Kabir', 'Meera', 'Arjun', 'Tania', 'Vihaan', 'Puja'], MARKS = [98, 95, 92, 88, 84, 79, 73, 66, 58, 45];
@@ -19,5 +19,9 @@ async function makeDemo(me: Ctx): Promise<string> { const ctx: Ctx = { ...me, de
       await tx.students.createMany({ data: kids.map((k) => ({ id: k.student, org_id, home_centre_id: c.id, name: k.name })) }); await tx.registrations.createMany({ data: kids.map((k) => ({ id: k.reg, org_id, championship_id: h.id, student_id: k.student, centre_id: c.id, level_id: l.id, shift_id: k.shift, roll_no: k.roll, status: 'approved' })) });
       if (n) { await tx.results.createMany({ data: kids.map((k, i) => ({ org_id, championship_id: h.id, registration_id: k.reg, marks: MARKS[i]!, original_marks: MARKS[i]!, source: 'manual', published_at: new Date() })) }); await recompute(tx, h.id, l.id); } }
     await audit(tx, ctx, 'demo.created', 'championship', h.id); return h.id; }, 60_000).catch(async (e) => { const other = await demoChampionship(ctx); if (other) return other; throw e; }); } // two people may switch it on together
+/** Is what this person adds now demo data? Yes for a demo login, and for the organiser of a made-up company until it opens a real championship. */
+export const addsDemo = async (tx: Tx, ctx: Ctx) => ctx.demo === 'only' || (ctx.demo === 'on' && !!(await tx.organisations.findUnique({ where: { id: ctx.org.id }, select: { demo: true } }))?.demo && !(await tx.championships.count({ where: { demo: false, deleted_at: null } })));
+/** Turns everything in a company into demo data that the switch hides: championship, centres, and the logins that belong to them. */
+export const markDemo = async (ctx: Ctx, championship: string) => { await db({ ...ctx, demo: 'on' }, async (tx) => { const org_id = ctx.org.id; await tx.championships.update({ where: { id: championship }, data: { demo: true } }); await tx.centres.updateMany({ where: { org_id }, data: { demo: true } }); await tx.memberships.updateMany({ where: { org_id, role: { not: 'owner' } }, data: { demo: true } }); await tx.organisations.update({ where: { id: org_id }, data: { show_demo: true, demo: true } }); }, 60_000); };
 /** Levels of the demo championship, or of all others. */
 export const demoLevels = (ctx: Ctx, demo: boolean) => db(ctx, async (tx) => (await tx.$queryRaw<{ id: string }[]>`select demo_levels(${demo}) as id`).map((r) => r.id));

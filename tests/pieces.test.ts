@@ -1,6 +1,6 @@
 import { createMathScan, diskStorage, httpOcr, join, matchPaper } from '@nexvora/mathscan';
 import { portalHost } from '@suite/mathscan-portal';
-import { addStudent, pool } from '@suite/core';
+import { addStudent, pool, setLevelMax } from '@suite/core';
 import type { ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,15 +15,16 @@ const call = async (method: string, p: string, body?: unknown) => { const form =
 const ok = async (method: string, p: string, body?: unknown) => { const r = await call(method, p, body); if (r.status !== 200) throw new Error(`${method} ${p}: ${r.status} ${JSON.stringify(r.json)}`); return r.json; };
 const settled = async () => { for (let i = 0; i < 400; i++) { const s = await ok('GET', 'scans'); if (!s.counts.working) return s.items as any[]; await new Promise((r) => setTimeout(r, 200)); } throw new Error('queue stuck'); };
 const scan = async (img: Uint8Array, batch: string, name = 'c.jpg') => { const f = new FormData(); f.append('file', new Blob([img as BlobPart], { type: 'image/jpeg' }), name); f.append('clientId', id()); f.append('batch', batch); f.append('heldOn', day); const { ids } = await ok('POST', 'scans', f); return (await settled()).find((x) => x.id === ids[0]); };
-const T1 = sums(31, 15, 4), T2 = sums(32, 15, 5), T3 = sums(33, 10, 3), key = [T1, T2, T3].flatMap(right);
+const T1 = sums(31, 15, 4), T2 = sums(32, 15, 5), T3 = sums(33, 10, 3), key = [T1, T2, T3].flatMap(right), ALL = [T1, T2, T3].flat().map((l) => l.join()); // the questions are numbered in the order the pictures came
 const copy = (seed: number, wrote = key) => ownPaper({ title: 'DISTRICT', seed, tables: [{ sums: T1, written: wrote.slice(0, 15) }, { sums: T2, written: wrote.slice(15, 30) }, { sums: T3, written: wrote.slice(30) }] });
-const check = async (truth: string[], only?: string) => { for (;;) { const items = (await ok('GET', 'review')).items.filter((a: any) => !only || a.sheet_id === only); if (!items.length) return; for (const a of items) await ok('POST', `answers/${a.id}`, { action: 'edit', value: truth[a.no - 1] }); } };
+const check = async (truth: string[], only?: string) => { for (;;) { const items = (await ok('GET', 'review')).items.filter((a: any) => !only || a.sheet_id === only); if (!items.length) return; for (const a of items) await ok('POST', `answers/${a.id}`, { action: 'edit', value: truth[ALL.indexOf(a.lines.join())] }); } };
 const TOP: [number, number, number, number] = [0, 0, 1, 0.57], BOTTOM: [number, number, number, number] = [0, 0.55, 1, 1], LEFT: [number, number, number, number] = [0, 0, 0.62, 1], RIGHT: [number, number, number, number] = [0.4, 0, 1, 1];
 
 beforeAll(async () => {
   [ocr, w] = await Promise.all([startOcr(PORT, 'test-token'), world('Pieces')]);
   ms = createMathScan({ pool, storage: diskStorage(mkdtempSync(path.join(tmpdir(), 'pieces-'))), ocr: httpOcr(`http://127.0.0.1:${PORT}`, 'test-token'), host: portalHost(async () => w.owner), basePath: '/api/mathscan' });
-  for (const r of ['D1', 'D2', 'D3']) await addStudent(w.owner, w.h, { name: `Pupil ${r}`, roll_no: r, centre_id: w.c1, level_id: w.level('L - 1'), shift_id: w.s1 });
+  await setLevelMax(w.owner, w.level('L - 1'), 40);
+  for (const r of ['D0', 'D1', 'D2', 'D3']) await addStudent(w.owner, w.h, { name: `Pupil ${r}`, roll_no: r, centre_id: w.c1, level_id: w.level('L - 1'), shift_id: w.s1 });
 }, 60_000);
 afterAll(() => { ocr?.kill(); });
 
@@ -42,11 +43,10 @@ describe('finding a part of a paper', () => {
 
 describe('a copy scanned in pieces', () => {
   let paper: string;
-  it('is set up once, from several pictures of a new paper', async () => {
-    const b = id(), img = copy(1); expect(await scan(part(img, BOTTOM), b)).toMatchObject({ error_code: 'new_paper' }); const s = await scan(part(img, TOP), b); expect(s).toMatchObject({ error_code: 'new_paper' });
-    const d = await ok('GET', `scans/${s.id}/paper`), found = d.tables.map((t: any) => t.questions.map((q: any) => q.lines)); expect(found).toHaveLength(3); for (const t of [T1, T2, T3]) expect(found).toContainEqual(t);
-    paper = (await ok('POST', 'papers', { scanId: s.id, title: 'District round', level: 'L-1', cadence: 'exam', tables: [T1, T2, T3].map((t) => ({ marks: 1, questions: t.map((lines) => ({ lines })) })) })).id;
-    const now = (await settled()).filter((x) => x.batch === b); expect(now.map((x) => x.status)).toEqual(['done', 'done']); await check(key, now[0].sheet_id); expect((await ok('GET', `sheets/${now[0].sheet_id}`)).answers).toHaveLength(40); expect(now[0].exam_title).toBe('District round');
+  it('needs no setting up, also when the first copy comes in several pictures', async () => {
+    const b = id(), img = copy(1); expect(await scan(part(img, BOTTOM), b)).toMatchObject({ error_code: 'who_first' }); expect(await scan(part(img, TOP), b)).toMatchObject({ error_code: 'who_first' }); await ok('POST', `batches/${b}`, { ref: (await ok('GET', 'pupils?q=D0'))[0].ref, heldOn: day });
+    const now = (await settled()).filter((x) => x.batch === b); expect(now.map((x) => x.status)).toEqual(['done', 'done']); await check(key, now[0].sheet_id); paper = (await ok('GET', 'exams'))[0].id; const e = await ok('GET', `exams/${paper}`); expect(e.questions).toHaveLength(40); expect(e.questions.map((q: any) => q.answer).sort()).toEqual([...key].sort());
+    expect(await ok('GET', `sheets/${now[0].sheet_id}`)).toMatchObject({ status: 'finalized', result: { marks: 40, max_marks: 40 } }); expect((await ok('GET', `rows/${b}`))).toMatchObject({ state: 'done', name: 'Pupil D0', marks: 40 });
   }, 60_000);
   it('is complete after the last picture, whatever the order, with overlaps counted once', async () => {
     const b = id(), img = copy(2), [p] = await ok('GET', 'pupils?q=D1'); await ok('POST', `batches/${b}`, { ref: p.ref, heldOn: day });

@@ -4,5 +4,4 @@ python-multipart>=0.0.9
 opencv-contrib-python-headless>=4.10,<6
 onnxruntime>=1.19
 numpy>=1.26
-pypdfium2>=4.30
 zxing-cpp>=2.2

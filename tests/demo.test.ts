@@ -1,4 +1,4 @@
-import { addStudent, contextsFor, createCentreLogins, createLogin, db, listChampionships, listLogins, listStudents, lookups, pool, setDemo, updateLogin, type Ctx } from '@suite/core';
+import { addStudent, contextsFor, createCentreLogins, createExaminers, createLogin, dashboard, db, listChampionships, listLogins, listStudents, lookups, markDemo, pool, saveCentre, setDemo, updateLogin, type Ctx } from '@suite/core';
 import { randomInt } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { world } from './helpers';
@@ -20,7 +20,14 @@ describe('demo data', () => {
     const w = await world('Practice'), name = `p${randomInt(1e6, 1e8)}`, f = { name: 'Practice', username: name, pin: '4321', role: 'examiner', demo: 'on' }; await addStudent(w.owner, w.h, { name: 'Real Kid', centre_id: w.c1, level_id: w.level('BASIC'), shift_id: w.s1 }); await expect(createLogin(w.owner, f)).rejects.toThrow('while demo data is on');
     const id = (await setDemo(w.owner, true))!, on = await again(w.owner); await expect(createLogin(on, { ...f, role: 'admin' })).rejects.toThrow('for an examiner'); await createLogin(on, f); const { rows: [u] } = await pool.query('select id, name from "user" where username=$1', [name]), p = (await contextsFor(u))[0]!;
     expect(p.demo).toBe('only'); expect(await seen(p)).toEqual({ cups: ['Demo Championship'], centres: ['DEMO'] }); expect((await listStudents(p, { championship: w.h })).total).toBe(0); expect((await listStudents(p, { championship: id })).total).toBe(20); expect(await db(p, (tx) => tx.students.count())).toBe(20);
-    const l = (await listLogins(on)).find((x) => x.username === name)!; expect(l.demo).toBe(true); await expect(updateLogin(on, l.id, { role: 'viewer' })).rejects.toThrow('stays an examiner');
+    const l = (await listLogins(on)).find((x) => x.username === name)!; expect(l.demo).toBe(true); await expect(updateLogin(on, l.id, { role: 'viewer' })).rejects.toThrow('keeps its role');
     await setDemo(on, false); expect(await contextsFor(u)).toEqual([]); expect((await listLogins(await again(w.owner))).map((x) => x.username)).not.toContain(name);
   });
+  it('hides a whole made-up company with its centres, examiners and logins, and brings it back', async () => {
+    const w = await world(`Whole${randomInt(1e4, 1e6)}`); await addStudent(w.owner, w.h, { name: 'Made Up', centre_id: w.c1, level_id: w.level('BASIC'), shift_id: w.s1 }); const centre = await w.member('centre_admin', { centre_id: w.c1 }), ex = await w.member('examiner'); await markDemo(w.owner, w.h);
+    const on = await again(w.owner); expect(on.demo).toBe('on'); expect((await seen(on)).centres).toEqual(['036', '040']); for (const c of [centre, ex]) { const now = await again(c); expect(now.demo).toBe('only'); expect((await listStudents(now, { championship: w.h })).total).toBe(1); }
+    const add = { code: '077', name: 'Later', kind: 'centre', zone_id: w.zone(0), shift_id: '', contact_person: '', phone: '', email: '', address: '', status: 'active' }; await saveCentre(on, null, add); expect((await createExaminers(on, { count: 2 })).made).toHaveLength(2); expect((await createCentreLogins(on)).slips).toHaveLength(3); expect((await listLogins(on)).filter((l) => l.demo)).toHaveLength(6); expect((await dashboard(on, w.h)).people).toMatchObject({ centres: 3, examiners: 3 });
+    await setDemo(on, false); const off = await again(w.owner); expect(await seen(off)).toEqual({ cups: [], centres: [] }); expect((await listLogins(off)).map((l) => l.role)).toEqual(['owner']); for (const c of [centre, ex]) expect(await contextsFor({ id: c.userId, name: '' })).toEqual([]);
+    await saveCentre(off, null, { ...add, code: '088', name: 'Real' }); expect((await seen(await again(w.owner))).centres).toEqual(['088']); // real work can start while demo data is hidden
+    await setDemo(off, true); expect((await seen(await again(w.owner))).centres).toEqual(['036', '040', '077', '088']); });
 });

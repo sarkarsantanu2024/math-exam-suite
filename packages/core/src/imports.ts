@@ -1,4 +1,4 @@
-import { readSheet, tablesXlsx } from '@nexvora/print';
+import { readSheet, tableCsv, tablesXlsx } from '@nexvora/print';
 import { AppError, audit, db, need, Prisma, type Ctx, type Tx } from './db';
 import { recompute } from './marks';
 import { ADMINS, notify } from './notify';
@@ -16,7 +16,12 @@ const COLS: Record<Kind, ImportCol[]> = {
     { key: 'dob', label: 'Date of birth', names: ['dateofbirth', 'dob', 'birthdate'], sample: '2016-05-21' }, { key: 'guardian', label: 'Guardian name', names: ['guardianname', 'guardian', 'parent', 'fathername'], sample: 'A. Sen' }],
   marks: [{ key: 'roll', label: 'Roll no', names: ['rollno', 'roll', 'rollnumber'], required: true, sample: 'G-001' }, { key: 'marks', label: 'Marks', names: ['marks', 'obtainedmarks', 'mark', 'score'], required: true, sample: '118' }, { key: 'position', label: 'Position', names: ['position', 'rank', 'place'], sample: '' }],
 };
-export const importTemplate = (kind: Kind) => tablesXlsx([{ title: kind === 'students' ? 'Students' : 'Marks', columns: COLS[kind], rows: [Object.fromEntries(COLS[kind].map((c) => [c.key, c.sample]))] }]);
+const sheet = (kind: Kind, rows = [Object.fromEntries(COLS[kind].map((c) => [c.key, c.sample]))]) => ({ title: kind === 'students' ? 'Students' : 'Marks', columns: COLS[kind], rows });
+export const importTemplate = (kind: Kind) => tablesXlsx([sheet(kind)]);
+/** A small example list as CSV. The students use centre codes, levels and shifts this company really has, so the file can be uploaded as it is. */
+export const importSample = async (ctx: Ctx, kind: Kind, championship: string | null) => { need(ctx, kind === 'students' ? 'students.import' : 'marks.import'); if (kind === 'marks') return tableCsv(sheet(kind));
+  return db(ctx, async (tx) => { const centres = await tx.centres.findMany({ where: { status: 'active', ...(championship && await partOf(tx, championship)) }, orderBy: { code: 'asc' }, take: 3 }), levels = championship ? await tx.levels.findMany({ where: { championship_id: championship }, orderBy: { sort_order: 'asc' }, take: 3 }) : [], shifts = await tx.shifts.findMany({ orderBy: { sort_order: 'asc' }, take: 2 });
+    return tableCsv(sheet(kind, [['Riya Sen', '9800000011', '2016-05-21', 'Anita Sen'], ['Arjun Das', '9800000012', '2015-11-03', 'Bimal Das'], ['Tania Khatun', '9800000013', '2017-02-14', 'Rahim Khatun']].map(([name, phone, dob, guardian], i) => ({ roll: '', name: name!, phone: phone!, centre: centres[i % (centres.length || 1)]?.code ?? '001', level: levels[i % (levels.length || 1)]?.code ?? 'L - 1', shift: shifts[i % (shifts.length || 1)]?.name ?? 'Shift 1', status: 'Active', dob: dob!, guardian: guardian! })))); }); };
 
 export type StudentRef = { centres: Map<string, string>; levels: Map<string, string>; shifts: Map<string, string>; taken: Set<string>; onlyCentre: string | null; /** codes of centres that are not part of this championship */ outside?: Map<string, string>; /** Students already in the championship, by roll number and by who they are. */ have?: Map<string, Known>; same?: Map<string, (string | null)[]>; /** the same students with their phone, so that a missing number can be filled in */ people?: Map<string, Person[]> };
 type Person = { sid: string; phone: string | null; dob: string | null };

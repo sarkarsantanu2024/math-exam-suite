@@ -15,6 +15,6 @@ export * from './imports';
 export * from './rounds';
 export * from './class';
 export * from './centre-import';
-export { report, logExport, dashboard, REPORTS, type ReportKind, myRank, type CentreRank } from './reports';
+export { report, logExport, dashboard, breakdown, GROUPS, type Group, type GroupRow, REPORTS, type ReportKind, myRank, type CentreRank } from './reports';
 export * from './documents';
 export { examDay, hallFor, removeHall, saveHall, saveShiftDay, shiftText, type ExamDay, type Hall, type ShiftDay } from './examday';

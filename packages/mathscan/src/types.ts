@@ -1,7 +1,7 @@
 export type Permission = 'manage' | 'scan' | 'review' | 'view';
 
 /** Who is calling. The host decides; MathScan has no login of its own. */
-export interface Actor { tenantId: string; tenantName: string; userId: string; name: string; permissions: Permission[]; /** opaque host context, passed back untouched */ host?: unknown; /** set for people who may only see one place, e.g. a teacher's centre */ scope?: string }
+export interface Actor { tenantId: string; tenantName: string; userId: string; name: string; permissions: Permission[]; /** opaque host context, passed back untouched */ host?: unknown; /** set for people who may only see one place, e.g. a teacher's centre */ scope?: string; /** sees only what this person scanned, e.g. one of twenty examiners */ own?: boolean }
 export interface Group { ref: string; name: string; /** marks an exam for this group must total, if the host fixes it */ maxMarks?: number }
 export interface Learner { ref: string; name: string; code: string; /** shown on the sheet and in reports, e.g. { Centre: '036', Shift: 'Shift 1' } */ meta: Record<string, string> }
 export interface ResultPayload {
@@ -9,9 +9,11 @@ export interface ResultPayload {
   marks: number; maxMarks: number; correct: number; wrong: number; blank: number; accuracy: number; finalizedBy: string;
 }
 
-/** A student as found for a class test. scope: the centre the copy belongs to. */
-export interface Pupil extends Learner { scope: string }
-export interface Places { places: { ref: string; name: string }[]; shifts: string[]; levels: string[] }
+/** A student as found for a class test. scope: the centre the copy belongs to. result: marks that are already in the championship. */
+export interface Pupil extends Learner { scope: string; result?: { marks: number; max: number; published: boolean } | null }
+export type Field = 'name' | 'centre' | 'roll' | 'level' | 'shift';
+export interface Details { labels: number; fields: Partial<Record<Field, { text: string; /** of the least clear letter, 0 to 1 */ sure: number; place: { x: number; y: number; w: number; h: number } }>>; texts: { text: string; sure: number; /** height as a share of the page */ size: number }[] }
+export interface Places { places: { ref: string; name: string; zone?: string }[]; shifts: string[]; levels: string[]; zones?: string[]; /** levels of the running championship: a student missing there can be added */ cup?: string[] }
 
 /** Everything a host application implements to plug MathScan in. */
 export interface MathScanHost {
@@ -26,6 +28,12 @@ export interface MathScanHost {
   /** Why this student cannot have a paper of this group, or null when it is fine. */
   notFor?(actor: Actor, learnerRef: string, groupRef: string): Promise<string | null>;
   places?(actor: Actor): Promise<Places>;
+  /** Everyone the actor may scan for, to find a student from the page with the details. */
+  roster?(actor: Actor): Promise<Pupil[]>;
+  /** The championship level this student is entered in, or null: then it is a class copy. */
+  cupOf?(actor: Actor, learnerRef: string): Promise<Group | null>;
+  /** Enters a student who stands at the desk but not in the list. */
+  addPupil?(actor: Actor, d: { name: string; code: string; place: string; shift: string; level: string }): Promise<Pupil>;
   /** Optional: marks ranges that earn a grade, per level. The table to use first comes first. */
   gradeTables?(actor: Actor): Promise<import('./own').GradeTable[]>;
   /** Called when a sheet is final. Must be idempotent per learnerRef. Throw to report failure; `overwrite` is set when the user confirmed replacing existing marks. */
@@ -45,10 +53,11 @@ export type PaperTable = { /** the picture ends inside this table */ cut?: boole
 /** Replaceable recognition backend. */
 export interface OcrProvider {
   health(): Promise<{ ok: boolean; detail: string }>;
-  split(pdf: Uint8Array, page: number): Promise<{ pages: number; image: Uint8Array }>;
-  locate(image: Uint8Array): Promise<{ qr: string | null; sharpness: number; image: Uint8Array; /** corner marks seen, 2 to 4 */ corners?: number }>;
+  /** The page with name, centre and roll number: what is written there. labels: how many of these fields it has, 0 for any other page. */
+  details(image: Uint8Array): Promise<Details & { image: Uint8Array; small: Uint8Array }>;
+  locate(image: Uint8Array): Promise<{ small: Uint8Array; qr: string | null; sharpness: number; image: Uint8Array; /** corner marks seen, 2 to 4 */ corners?: number }>;
   /** A printed paper without codes: the picture upright, its sums and the answers under them. */
-  paper(image: Uint8Array): Promise<{ image: Uint8Array; width: number; height: number; tables: PaperTable[] }>;
+  paper(image: Uint8Array): Promise<{ small: Uint8Array; image: Uint8Array; width: number; height: number; tables: PaperTable[] }>;
   read(flat: Uint8Array, regions: Region[], corners?: number): Promise<Reading[]>;
 }
 
@@ -62,5 +71,5 @@ export type Settings = {
   autoAccept: number; negativeMark: number; autoFinalize: boolean; /** a person also checks every answer the reader marked wrong */ checkWrong: boolean; minutes: number | null; instructions: string;
 };
 export const DEFAULT_SETTINGS: Settings = { digits: 4, decimals: 0, negative: false, format: 'horizontal', autoAccept: 0.99, /* calibrated with scripts/ocr-benchmark.ts */ negativeMark: 0, autoFinalize: true, checkWrong: false, minutes: null, instructions: '' };
-export type Question = { id?: string; no: number; prompt: string; lines: string[] | null; answer: string; marks: number; /** a person gives the marks */ hand?: boolean };
+export type Question = { id?: string; no: number; prompt: string; lines: string[] | null; answer: string; marks: number; /** a person gives the marks */ hand?: boolean; /** the printed sum was surely read right */ proven?: boolean };
 export type Verdict = 'correct' | 'wrong' | 'blank' | 'unreadable' | 'pending' | 'marked';
