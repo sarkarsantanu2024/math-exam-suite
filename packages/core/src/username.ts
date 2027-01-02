@@ -11,5 +11,5 @@ export function centrePrefix(org: string, centres: string[]) {
 export const centreUsername = (prefix: string, name: string) => { const p = dashed(prefix), s = dashed(name); return (s === p || !s ? p : `${p}-${s.startsWith(`${p}-`) ? s.slice(p.length + 1) : s}`).slice(0, 40).replace(/-$/, ''); };
 /** True for a username this app made for a centre before, so it may be replaced. A username a person chose stays. */
 export const madeForCentre = (username: string, org: string, code: string, name: string) => { const c = code.toLowerCase().replace(/[^a-z0-9]/g, ''), s = dashed(name); return new RegExp(`^${centrePrefix(org, [])}${c}(-\\d+)?$`).test(username) || centreUsername(username.split('-')[0]!, s) === username || centreUsername(username.split('-')[0]!, s) === username.replace(/-[a-z0-9]+$/, ''); };
-/** mma-dum-dum is written MMA-Dum-Dum on screen and on cards. Signing in works with any mix of capitals. */
+/** mma-dum-dum is written MMA-Dum-Dum on screen. Signing in works with any mix of capitals. */
 export const showUsername = (username: string | null, role: string) => (username && ((role.startsWith('centre') && /^[a-z0-9]{2,8}-/.test(username)) || (role === 'examiner' && /^[a-z0-9]{2,8}-examiner-\d+$/.test(username))) ? username.split('-').map((w, i) => (i ? w.charAt(0).toUpperCase() + w.slice(1) : w.toUpperCase())).join('-') : username);
